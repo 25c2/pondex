@@ -13,6 +13,10 @@ public sealed class AudioEngine : IAudioEngine
     private readonly object _sync = new();
     private readonly Dictionary<Guid, SoundInstance> _instances = [];
     private readonly Dictionary<Guid, long> _soundOperationVersions = [];
+    private long _nextSoundOperation;
+    private long _projectPlaybackGeneration;
+    private readonly Dictionary<Guid, long> _projectPlaybackOrders = [];
+    private readonly Dictionary<Guid, long> _exclusivePlaybackCutoffs = [];
     private readonly Dictionary<Guid, CancellationTokenSource> _preparationCancellations = [];
     private readonly Dictionary<Guid, SemaphoreSlim> _preparationLanes = [];
     private const int PreparationCapacity = 4;
@@ -142,8 +146,8 @@ public sealed class AudioEngine : IAudioEngine
         {
             lock (_sync)
             {
-                _silentLoopEnabled = value;
-                if (value)
+                _silentLoopEnabled = value && Volatile.Read(ref _emergencyStopRequested) == 0;
+                if (_silentLoopEnabled)
                 {
                     EnsureOutputStarted();
                 }
@@ -227,12 +231,15 @@ public sealed class AudioEngine : IAudioEngine
 
     internal Task<PlaybackStartResult> StartProjectPlaybackAsync(
         SoundDefinition sound, string storedPath, Func<string> resolvePath,
-        Func<CancellationToken, Task>? verifyOutput, OperationTiming? trace) =>
-        StartPlaybackCoreAsync(sound, storedPath, resolvePath, verifyOutput, trace, CancellationToken.None);
+        Func<CancellationToken, Task>? verifyOutput, OperationTiming? trace,
+        Guid[]? exclusivePeers = null, bool immediateSwitch = false, long? submittedOrder = null) =>
+        StartPlaybackCoreAsync(sound, storedPath, resolvePath, verifyOutput, trace, CancellationToken.None,
+            exclusivePeers, immediateSwitch, submittedOrder);
 
     private async Task<PlaybackStartResult> StartPlaybackCoreAsync(
         SoundDefinition sound, string path, Func<string>? resolvePath, Func<CancellationToken, Task>? verifyOutput,
-        OperationTiming? trace, CancellationToken cancellationToken)
+        OperationTiming? trace, CancellationToken cancellationToken, Guid[]? exclusivePeers = null,
+        bool immediateSwitch = false, long? submittedOrder = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(sound);
@@ -248,6 +255,7 @@ public sealed class AudioEngine : IAudioEngine
         PlaybackStartTiming? timing = null;
 
         long requestVersion;
+        long projectGeneration;
         CancellationTokenSource preparationCancellation;
         SemaphoreSlim lane;
         lock (_sync)
@@ -258,7 +266,17 @@ public sealed class AudioEngine : IAudioEngine
                 SetOutcome("emergency_stop");
                 return PlaybackStartResult.Cancelled;
             }
+            if (submittedOrder is { } order)
+            {
+                if (order <= _exclusivePlaybackCutoffs.GetValueOrDefault(sound.Id))
+                {
+                    SetOutcome("superseded_by_exclusive_play");
+                    return PlaybackStartResult.Cancelled;
+                }
+                _projectPlaybackOrders[sound.Id] = order;
+            }
             requestVersion = NextOperationVersion(sound.Id);
+            projectGeneration = _projectPlaybackGeneration;
             preparationCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             _preparationCancellations[sound.Id] = preparationCancellation;
             if (!_preparationLanes.TryGetValue(sound.Id, out lane!))
@@ -403,6 +421,21 @@ public sealed class AudioEngine : IAudioEngine
                     throw;
                 }
 
+                if (exclusivePeers is not null)
+                {
+                    foreach (var peer in exclusivePeers)
+                    {
+                        var shouldCancel = _soundOperationVersions.GetValueOrDefault(peer) <= requestVersion;
+                        if (submittedOrder is { } order)
+                        {
+                            _exclusivePlaybackCutoffs[peer] = Math.Max(order, _exclusivePlaybackCutoffs.GetValueOrDefault(peer));
+                            shouldCancel = _projectPlaybackOrders.GetValueOrDefault(peer) <= order;
+                        }
+                        if (shouldCancel) { NextOperationVersion(peer); }
+                        if (immediateSwitch || !_fadeOutOnStopEnabled) { StopCore(peer, PlaybackEndReason.Stopped); }
+                        else { StopWithFadeCore(peer, PlaybackEndReason.Stopped); }
+                    }
+                }
                 if (timingRequest.Attempt > 0)
                 {
                     timing = _startDiagnostics.Complete(sound.Id, timingRequest, preparedAt, Stopwatch.GetTimestamp());
@@ -445,7 +478,8 @@ public sealed class AudioEngine : IAudioEngine
             {
                 // Output recovery can invalidate request versions after Play throws.
                 // Still report an actual start failure from the committed request.
-                if (_disposed || (!outputStartFailed && _soundOperationVersions.GetValueOrDefault(sound.Id) != requestVersion))
+                if (_disposed || projectGeneration != _projectPlaybackGeneration
+                    || (!outputStartFailed && _soundOperationVersions.GetValueOrDefault(sound.Id) != requestVersion))
                 {
                     Interlocked.Increment(ref _preparationDiscarded);
                     if (_logger.DetailedLoggingEnabled) { _logger.Debug($"play discarded: sound={sound.Id} request={requestVersion} reason=obsolete_prepare_failure"); }
@@ -455,7 +489,7 @@ public sealed class AudioEngine : IAudioEngine
             }
             var message = $"音源「{sound.Name}」を再生できません。";
             _logger.Error(message, exception);
-            PlaybackFailed?.Invoke(this, new SoundErrorEventArgs(sound.Id, message, exception));
+            Notify(PlaybackFailed, new SoundErrorEventArgs(sound.Id, message, exception));
             return missing ? PlaybackStartResult.Missing : PlaybackStartResult.Failed;
         }
         finally
@@ -470,7 +504,8 @@ public sealed class AudioEngine : IAudioEngine
                     {
                         _preparationCancellations.Remove(sound.Id);
                     }
-                    if (!_preparationCancellations.ContainsKey(sound.Id) && lane.CurrentCount == 1)
+                    if (!_preparationCancellations.ContainsKey(sound.Id) && lane.CurrentCount == 1
+                        && _preparationLanes.GetValueOrDefault(sound.Id) == lane)
                     {
                         _preparationLanes.Remove(sound.Id);
                     }
@@ -542,7 +577,7 @@ public sealed class AudioEngine : IAudioEngine
 
             instance.Pause();
             if (_logger.DetailedLoggingEnabled) { _logger.Debug($"pause: sound={soundId} state={instance.State}"); }
-            StateChanged?.Invoke(this, new SoundStateChangedEventArgs(soundId, instance.State));
+            Notify(StateChanged, new SoundStateChangedEventArgs(soundId, instance.State));
         }
     }
 
@@ -557,7 +592,7 @@ public sealed class AudioEngine : IAudioEngine
 
             instance.Resume();
             if (_logger.DetailedLoggingEnabled) { _logger.Debug($"resume: sound={soundId} state={instance.State}"); }
-            StateChanged?.Invoke(this, new SoundStateChangedEventArgs(soundId, instance.State));
+            Notify(StateChanged, new SoundStateChangedEventArgs(soundId, instance.State));
         }
     }
 
@@ -599,13 +634,27 @@ public sealed class AudioEngine : IAudioEngine
         }
     }
 
+    internal void ResetProjectPlayback()
+    {
+        lock (_sync)
+        {
+            StopAll();
+            _projectPlaybackGeneration++;
+            _soundOperationVersions.Clear();
+            _projectPlaybackOrders.Clear();
+            _exclusivePlaybackCutoffs.Clear();
+            _preparationCancellations.Clear();
+            _preparationLanes.Clear();
+        }
+    }
+
     internal Task RequestEmergencyStopAsync()
     {
-        Interlocked.Exchange(ref _emergencyStopRequested, 1);
+        Interlocked.Increment(ref _emergencyStopRequested);
         return Task.Run(() =>
         {
             try { EmergencyStopAll(); }
-            finally { Interlocked.Exchange(ref _emergencyStopRequested, 0); }
+            finally { Interlocked.Decrement(ref _emergencyStopRequested); }
         });
     }
 
@@ -675,6 +724,7 @@ public sealed class AudioEngine : IAudioEngine
     {
         lock (_sync)
         {
+            if (Volatile.Read(ref _emergencyStopRequested) != 0) { return; }
             if (_logger.DetailedLoggingEnabled) { _logger.Debug($"output selection: previous={_deviceNumber} requested={deviceNumber} faulted={_outputFaulted}"); }
             if (_deviceNumber == deviceNumber && _output is not null)
             {
@@ -696,7 +746,7 @@ public sealed class AudioEngine : IAudioEngine
             _deviceNumber = deviceNumber;
             (_mixer, _masterVolumeProvider) = CreateMixer();
             EnsureOutputCreated();
-            if (_silentLoopEnabled)
+            if (_silentLoopEnabled && Volatile.Read(ref _emergencyStopRequested) == 0)
             {
                 EnsureOutputStarted();
             }
@@ -751,7 +801,7 @@ public sealed class AudioEngine : IAudioEngine
         catch (Exception exception)
         {
             _outputFaulted = true;
-            OutputDeviceFallback?.Invoke(this, new OutputDeviceFallbackEventArgs(_deviceNumber, false, exception));
+            Notify(OutputDeviceFallback, new OutputDeviceFallbackEventArgs(_deviceNumber, false, exception));
             throw;
         }
     }
@@ -854,7 +904,7 @@ public sealed class AudioEngine : IAudioEngine
             instance.CompletionReason = reason;
             instance.BeginFadeOut(duration);
             if (_logger.DetailedLoggingEnabled) { _logger.Debug($"stop fade started: sound={soundId} reason={reason} duration_ms={duration.TotalMilliseconds}"); }
-            StateChanged?.Invoke(this, new SoundStateChangedEventArgs(soundId, PlaybackState.Fading));
+            Notify(StateChanged, new SoundStateChangedEventArgs(soundId, PlaybackState.Fading));
             return;
         }
 
@@ -937,10 +987,8 @@ public sealed class AudioEngine : IAudioEngine
         }
 
         _logger.Error("音声出力デバイスでエラーが発生しました。", eventArgs.Exception);
-        PlaybackFailed?.Invoke(
-            this,
-            new SoundErrorEventArgs(Guid.Empty, "音声出力デバイスでエラーが発生しました。", eventArgs.Exception));
         QueueOutputRecovery(eventArgs.Exception);
+        Notify(PlaybackFailed, new SoundErrorEventArgs(Guid.Empty, "音声出力デバイスでエラーが発生しました。", eventArgs.Exception));
     }
 
     private IAudioOutput CreateOutput(int deviceNumber)
@@ -1001,7 +1049,7 @@ public sealed class AudioEngine : IAudioEngine
 
             if (result is not null)
             {
-                OutputDeviceFallback?.Invoke(this, result);
+                Notify(OutputDeviceFallback, result);
             }
         });
     }
@@ -1033,9 +1081,7 @@ public sealed class AudioEngine : IAudioEngine
     private long NextOperationVersion(Guid soundId)
     {
         if (_preparationCancellations.TryGetValue(soundId, out var cancellation)) { cancellation.Cancel(); }
-        var next = _soundOperationVersions.TryGetValue(soundId, out var current)
-            ? unchecked(current + 1)
-            : 1;
+        var next = ++_nextSoundOperation;
         _soundOperationVersions[soundId] = next;
         return next;
     }

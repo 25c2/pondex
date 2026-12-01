@@ -86,6 +86,7 @@ public sealed class TriggerPanelTests
         {
             Enabled = false,
             TargetGroup = "se",
+            Action = TriggerAction.Stop,
             TriggerType = TriggerType.SoundElapsed,
             Parameters = new TriggerParameters { Elapsed = TimeSpan.Zero, SourceSoundId = sound.Id }
         };

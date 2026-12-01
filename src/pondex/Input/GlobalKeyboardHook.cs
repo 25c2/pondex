@@ -20,6 +20,8 @@ public sealed class GlobalKeyboardHook : IDisposable
     private int _disposeStarted;
     private uint _hookThread;
     private readonly HashSet<uint> _heldKeys = [];
+    private long _inputEpoch;
+    private volatile bool _recoveringInput;
 
     public GlobalKeyboardHook() : this(null) { }
 
@@ -32,13 +34,20 @@ public sealed class GlobalKeyboardHook : IDisposable
             SingleReader = true,
             SingleWriter = true,
             FullMode = BoundedChannelFullMode.DropOldest
-        });
+        }, _ => InvalidateInput());
         _dispatchTask = Task.Run(DispatchEventsAsync);
     }
 
     public event EventHandler<GlobalKeyEventArgs>? KeyChanged;
 
     public bool IsEnabled => _hook != IntPtr.Zero;
+    internal long InputEpoch => Interlocked.Read(ref _inputEpoch);
+
+    private void InvalidateInput()
+    {
+        _recoveringInput = true;
+        Interlocked.Increment(ref _inputEpoch);
+    }
 
     public void Enable()
     {
@@ -52,6 +61,15 @@ public sealed class GlobalKeyboardHook : IDisposable
         using var module = process.MainModule;
         var moduleHandle = GetModuleHandle(module?.ModuleName);
         _hookThread = GetCurrentThreadId();
+        _heldKeys.Clear();
+        for (var key = 8; key <= 0xFE; key++)
+        {
+            if (key is not (0x10 or 0x11 or 0x12) && (GetAsyncKeyState(key) & 0x8000) != 0)
+            {
+                _heldKeys.Add((uint)key);
+            }
+        }
+        if (_heldKeys.Count > 0) { InvalidateInput(); }
         _hook = SetWindowsHookEx(WhKeyboardLl, _procedure, moduleHandle, 0);
         if (_hook == IntPtr.Zero)
         {
@@ -76,6 +94,7 @@ public sealed class GlobalKeyboardHook : IDisposable
 
         _hook = IntPtr.Zero;
         _heldKeys.Clear();
+        InvalidateInput();
     }
 
     public void Dispose()
@@ -118,10 +137,15 @@ public sealed class GlobalKeyboardHook : IDisposable
                 var key = (Keys)data.VirtualKey | Control.ModifierKeys;
                 // Capture ownership before the queued event can outlive a focus change.
                 var foregroundThread = GetWindowThreadProcessId(GetForegroundWindow(), out _);
+                var recovering = _recoveringInput && _heldKeys.Count > 0;
+                if (!recovering) { _recoveringInput = false; }
                 var isRepeat = isDown && !_heldKeys.Add(data.VirtualKey);
                 if (isUp) { _heldKeys.Remove(data.VirtualKey); }
-                _events.Writer.TryWrite(new GlobalKeyEventArgs(key, isDown, foregroundThread == _hookThread, isRepeat)
-                { Generation = _getInputGeneration?.Invoke() });
+                if (!recovering || !isDown)
+                {
+                    _events.Writer.TryWrite(new GlobalKeyEventArgs(key, isDown, foregroundThread == _hookThread, isRepeat)
+                    { Generation = _getInputGeneration?.Invoke(), InputEpoch = InputEpoch });
+                }
             }
         }
 
@@ -132,13 +156,14 @@ public sealed class GlobalKeyboardHook : IDisposable
     {
         await foreach (var eventArgs in _events.Reader.ReadAllAsync().ConfigureAwait(false))
         {
+            if (eventArgs.InputEpoch != InputEpoch) { continue; }
             try
             {
                 KeyChanged?.Invoke(this, eventArgs);
             }
             catch
             {
-                // Keep the dispatch loop alive if a subscriber is being disposed.
+                InvalidateInput();
             }
         }
     }
@@ -177,6 +202,9 @@ public sealed class GlobalKeyboardHook : IDisposable
     private static extern IntPtr GetForegroundWindow();
 
     [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int key);
+
+    [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
 
     [DllImport("kernel32.dll")]
@@ -205,4 +233,5 @@ public sealed class GlobalKeyEventArgs : EventArgs
     internal bool IsRepeat { get; }
 
     internal long? Generation { get; init; }
+    internal long? InputEpoch { get; init; }
 }

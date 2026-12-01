@@ -23,7 +23,7 @@ public sealed class MainFormRegressionTests
     {
         using var directory = new TestDirectory();
         using var manager = new ProjectManager(new ProjectSerializer());
-        var device = new AudioDeviceInfo(3, "Selected output", "selected");
+        var device = new AudioDeviceInfo(3, "Selected output", "selected") { EndpointId = "selected-endpoint" };
         var snapshot = new AudioDeviceSnapshot([AudioDeviceInfo.Default, device], new DefaultOutputIdentity(3, "selected-endpoint"));
         var triggers = new TriggerEngine();
         ISampleProvider? provider = null;
@@ -58,7 +58,7 @@ public sealed class MainFormRegressionTests
         switch (stopReason)
         {
             case "cancel": cancel.PerformClick(); break;
-            case "emergency": Method("EmergencyStopAll").Invoke(form, null); break;
+            case "emergency": PumpUntil((Task)Method("EmergencyStopAll").Invoke(form, null)!); break;
             case "disconnect":
                 Volatile.Write(ref snapshot, new AudioDeviceSnapshot([AudioDeviceInfo.Default], null));
                 PumpUntil((Task)Method("CheckSelectedDeviceAvailability").Invoke(form, [true])!);
@@ -82,8 +82,8 @@ public sealed class MainFormRegressionTests
         using var directory = new TestDirectory();
         using var manager = new ProjectManager(new ProjectSerializer());
         var triggers = new TriggerEngine();
-        var first = new AudioDeviceInfo(1, "Before sleep", "before");
-        var second = new AudioDeviceInfo(2, "After sleep", "after");
+        var first = new AudioDeviceInfo(1, "Before sleep", "before") { EndpointId = "before" };
+        var second = new AudioDeviceInfo(2, "After sleep", "after") { EndpointId = "after" };
         var snapshot = new AudioDeviceSnapshot([AudioDeviceInfo.Default, first, second], new DefaultOutputIdentity(1, "before"));
         using var engine = new AudioEngine(new NullLogger(), (number, _) =>
         {
@@ -141,7 +141,7 @@ public sealed class MainFormRegressionTests
         Assert.Equal("開始", button.Text);
         Descendants(form).OfType<Button>().Single(control => control.Text == "SWリセット").PerformClick();
         Assert.Equal(TimeSpan.Zero, stopwatch.Elapsed);
-        Method("EmergencyStopAll").Invoke(form, null);
+        PumpUntil((Task)Method("EmergencyStopAll").Invoke(form, null)!);
         var status = (ToolStripStatusLabel)typeof(MainForm).GetField("_statusLabel", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(form)!;
         Assert.Equal("緊急停止・イベント休止中", status.Text);
         Assert.Contains("手動再生", status.ToolTipText);
@@ -159,6 +159,7 @@ public sealed class MainFormRegressionTests
         using var engine = CreateEngine();
         using var form = CreateForm(manager, engine, directory.Path, logger);
         form.Show();
+        PumpUntil((Task)Field("_outputConfigurationTask").GetValue(form)!);
         Assert.False(logger.DetailedLoggingEnabled);
         Exception? callbackFailure = null;
         using var timer = new System.Windows.Forms.Timer { Interval = 50 };
@@ -382,7 +383,7 @@ public sealed class MainFormRegressionTests
         var resume = status.Items.OfType<ToolStripButton>().Single(item => item.Text == "イベント再開");
         Assert.False(resume.Visible);
         Assert.DoesNotContain(status.Items.Cast<ToolStripItem>(), item => item is ToolStripControlHost);
-        Method("EmergencyStopAll").Invoke(form, null);
+        PumpUntil((Task)Method("EmergencyStopAll").Invoke(form, null)!);
         Application.DoEvents();
         Assert.True(resume.Visible);
         var cancel = (ToolStripButton)Field("_cancelDiagnosticButton").GetValue(form)!;
@@ -447,7 +448,7 @@ public sealed class MainFormRegressionTests
             Method("UpdateClockAndTriggers").Invoke(form, null);
             PumpUntil(started.Task);
             Assert.Equal(pondex.Audio.PlaybackState.Playing, engine.GetState(sound.Id));
-            Method("EmergencyStopAll").Invoke(form, null);
+            PumpUntil((Task)Method("EmergencyStopAll").Invoke(form, null)!);
             Assert.Empty(engine.GetActiveSoundIds());
             Assert.False(save.IsCompleted);
         }
@@ -487,21 +488,34 @@ public sealed class MainFormRegressionTests
     });
 
     [Fact]
-    public void DialogTextInput_IsBlockedFromNormalPlaybackShortcuts() => RunOnSta(() =>
+    public void DialogTextInput_IsBlockedFromNormalPlaybackShortcuts() => WinFormsTest.RunAsync(async () =>
     {
         using var directory = new TestDirectory();
         using var manager = new ProjectManager(new ProjectSerializer());
         using var engine = CreateEngine();
         using var form = CreateForm(manager, engine, directory.Path);
         form.Show();
-        using var dialog = new SettingsDialog(manager.Current.Settings, [AudioDeviceInfo.Default]);
-        dialog.Show(form);
-        dialog.Activate();
-        var editor = Descendants(dialog).OfType<TextBox>().First();
-        editor.Focus();
-        Application.DoEvents();
-        Assert.True((bool)Method("IsEditingText").Invoke(form, null)!);
-        dialog.Close();
+        await (Task)Field("_outputConfigurationTask").GetValue(form)!;
+        Exception? failure = null;
+        using var timer = new System.Windows.Forms.Timer { Interval = 50 };
+        timer.Tick += (_, _) =>
+        {
+            var dialog = form.OwnedForms.OfType<SettingsDialog>().SingleOrDefault(item => item.Visible);
+            if (dialog is null) { return; }
+            timer.Stop();
+            try
+            {
+                Assert.True(dialog.Modal);
+                Descendants(dialog).OfType<TextBox>().First().Focus();
+                Assert.True((bool)Method("IsEditingText").Invoke(form, null)!);
+            }
+            catch (Exception exception) { failure = exception; }
+            finally { dialog.Close(); }
+        };
+        timer.Start();
+        await (Task)Method("ShowSettings").Invoke(form, null)!;
+        Assert.False(timer.Enabled);
+        Assert.Null(failure);
         form.CloseWithoutSavePromptForSmokeTest();
     });
 
@@ -1069,7 +1083,7 @@ public sealed class MainFormRegressionTests
 
     private static MainForm CreateForm(ProjectManager manager, AudioEngine engine, string logDirectory, IAppLogger? logger = null) =>
         new(manager, engine, new AudioDeviceManager(() => new AudioDeviceSnapshot(
-            [AudioDeviceInfo.Default, new AudioDeviceInfo(0, "Test output", "test-output")], new DefaultOutputIdentity(0, "test-endpoint"))),
+            [AudioDeviceInfo.Default, new AudioDeviceInfo(0, "Test output", "test-output") { EndpointId = "test-endpoint" }], new DefaultOutputIdentity(0, "test-endpoint"))),
             new TriggerEngine(), logger ?? new NullLogger(), logDirectory, null, null, WinFormsTest.RememberDefaultOutput(logDirectory, new NullLogger()))
         { ShowInTaskbar = false, Opacity = 0, Font = UiTheme.CreateFont(10F) };
 

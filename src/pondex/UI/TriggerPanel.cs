@@ -49,6 +49,7 @@ public sealed class TriggerPanel : UserControl
         _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "操作", DataPropertyName = nameof(TriggerRow.Action), FillWeight = 14, ReadOnly = true });
         _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "対象", DataPropertyName = nameof(TriggerRow.Target), FillWeight = 28, ReadOnly = true });
         var root = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 1 };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         var toolbar = new FlowLayoutPanel
@@ -56,8 +57,11 @@ public sealed class TriggerPanel : UserControl
             Dock = DockStyle.Fill,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(4)
+            Padding = new Padding(4),
+            Margin = Padding.Empty,
+            WrapContents = true
         };
+        root.SizeChanged += (_, _) => toolbar.MaximumSize = new Size(root.ClientSize.Width, 0);
         _toolbar = toolbar;
         var addButton = new Button { Text = "＋ 追加", Width = 90, Height = 32 };
         _addButton = addButton;
@@ -100,7 +104,7 @@ public sealed class TriggerPanel : UserControl
             }
 
             if (row.Definition.Enabled == row.Enabled) { return; }
-            var problem = row.Enabled ? new TriggerEnableRules(_sounds).GetProblem(row.Definition) : null;
+            var problem = row.Enabled ? new TriggerEnableRules(_sounds).GetProblem(row.Definition, _triggers) : null;
             if (_editingLocked || problem is not null)
             {
                 _refreshing = true;
@@ -176,7 +180,7 @@ public sealed class TriggerPanel : UserControl
         }
 
         var definition = new TriggerDefinition { Enabled = false };
-        using var dialog = new TriggerDialog(definition, _sounds);
+        using var dialog = new TriggerDialog(definition, _sounds, _triggers);
         UiTheme.Apply(dialog, _darkMode);
         if (dialog.ShowDialog(this) == DialogResult.OK)
         {
@@ -194,7 +198,7 @@ public sealed class TriggerPanel : UserControl
             return;
         }
 
-        using var dialog = new TriggerDialog(selected, _sounds);
+        using var dialog = new TriggerDialog(selected, _sounds, _triggers);
         UiTheme.Apply(dialog, _darkMode);
         if (dialog.ShowDialog(this) == DialogResult.OK && dialog.HasChanges)
         {
@@ -227,7 +231,7 @@ public sealed class TriggerPanel : UserControl
             return;
         }
 
-        if (!selected.Enabled && new TriggerEnableRules(_sounds).GetProblem(selected) is { } problem)
+        if (!selected.Enabled && new TriggerEnableRules(_sounds).GetProblem(selected, _triggers) is { } problem)
         {
             ReportCannotEnable(problem);
             return;
@@ -250,7 +254,7 @@ public sealed class TriggerPanel : UserControl
         foreach (var trigger in _triggers)
         {
             if (trigger.Enabled == enabled) { continue; }
-            if (enabled && rules.GetProblem(trigger) is { } problem)
+            if (enabled && rules.GetProblem(trigger, _triggers) is { } problem)
             {
                 skipped++;
                 reasons[problem] = reasons.GetValueOrDefault(problem) + 1;

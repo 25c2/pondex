@@ -31,7 +31,13 @@ internal sealed class WaveOutAudioOutput : IAudioOutput
             NumberOfBuffers = 3
         };
         _output.PlaybackStopped += (_, eventArgs) => PlaybackStopped?.Invoke(this, eventArgs);
-        _output.Init(provider);
+        try { _output.Init(provider); }
+        catch
+        {
+            try { _output.Dispose(); }
+            catch { /* Preserve the exception that prevented initialization. */ }
+            throw;
+        }
     }
 
     public event EventHandler<StoppedEventArgs>? PlaybackStopped;

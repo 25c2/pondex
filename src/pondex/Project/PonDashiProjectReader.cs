@@ -134,6 +134,14 @@ internal static class PonDashiProjectReader
             {
                 warnings.Add($"有効だったイベント{enabledCount}件を無効の状態で読み込みました。イベントタブで条件と対象を確認してから有効にしてください。");
             }
+            if (events is not null && eventNumber == 0)
+            {
+                warnings.Add("元ファイルのイベント一覧は空です。無印で登録したイベントがある場合は、元のイベント画面で条件と対象を確認してください。");
+            }
+            if (model.Triggers.Count > 0)
+            {
+                warnings.Add("イベントは有効化すると、次の再生や翌日などに再び発火することがあります。条件を確認してください。");
+            }
             warnings.Finish();
             return model;
         }
@@ -145,7 +153,7 @@ internal static class PonDashiProjectReader
 
     private static SoundDefinition ReadSound(Fields fields, string projectPath, string? name, int number)
     {
-        var file = ResolveSoundFile(projectPath, fields.Text("filePathRel"), fields.Text("filePath"));
+        var file = ResolveSoundFile(projectPath, fields.Text("filePathRel"), fields.Text("filePath"), out var ambiguous);
         if (string.IsNullOrWhiteSpace(name))
         {
             name = file.Length == 0 ? $"音源 {number}" : Path.GetFileNameWithoutExtension(file);
@@ -161,7 +169,11 @@ internal static class PonDashiProjectReader
         var group = groupIndex is >= 1 and <= 14 ? ((char)('A' + groupIndex - 1)).ToString() : string.Empty;
         if (keyIndex != 0 && key.Length == 0) { fields.Warn("キー割り当てを移行できませんでした。"); }
         if (groupIndex != 0 && group.Length == 0) { fields.Warn("グループを移行できませんでした。"); }
-        if (file.Length == 0)
+        if (ambiguous)
+        {
+            fields.Warn("移行先に同名候補が複数あります。「欠落音源」で使用する音源を選んでください。");
+        }
+        else if (file.Length == 0)
         {
             fields.Warn("音源参照先を移行できませんでした。「欠落音源」で差し替えてください。");
         }
@@ -191,15 +203,30 @@ internal static class PonDashiProjectReader
         };
     }
 
-    private static string ResolveSoundFile(string projectPath, string? relativePath, string? absolutePath)
+    private static string ResolveSoundFile(string projectPath, string? relativePath, string? absolutePath, out bool ambiguous)
     {
+        ambiguous = false;
         var relative = ResolveLocalReference(projectPath, relativePath);
         // v1.7 stores an absolute file URI here when MakeRelativeUri crosses volumes.
-        if (relative is not null && !Path.IsPathRooted(relativePath)
-            && relativePath?.StartsWith("file:", StringComparison.OrdinalIgnoreCase) != true
-            && File.Exists(relative))
+        if (relative is not null && relativePath is not null && !Path.IsPathRooted(relativePath)
+            && !relativePath.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
         {
-            return relative;
+            var originalName = Path.GetFileName(absolutePath?.Replace('\\', '/'));
+            var portable = relativePath.Replace('\\', '/');
+            var name = Path.GetFileName(portable);
+            var hasRelative = File.Exists(relative);
+            if (originalName is not null && originalName.Contains('+')
+                && string.Equals(name, originalName.Replace('+', ' '), StringComparison.Ordinal))
+            {
+                var candidate = ResolveLocalReference(projectPath, Path.Combine(Path.GetDirectoryName(portable) ?? "", originalName));
+                if (candidate is not null && File.Exists(candidate))
+                {
+                    ambiguous = hasRelative && !string.Equals(relative, candidate,
+                        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+                    return ambiguous ? string.Empty : candidate;
+                }
+            }
+            if (hasRelative) { return relative; }
         }
         var absolute = ResolveLocalReference(projectPath, absolutePath);
         return absolute is not null && File.Exists(absolute) ? absolute : relative ?? absolute ?? string.Empty;

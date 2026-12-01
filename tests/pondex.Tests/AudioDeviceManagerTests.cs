@@ -38,6 +38,7 @@ public sealed class AudioDeviceManagerTests
         Assert.True(binding.Matches(original));
         Assert.False(binding.Matches(original with { DefaultOutput = new(3, "hdmi-endpoint") }));
         Assert.False(binding.Matches(original with { DefaultOutput = new(0, "replacement-endpoint") }));
+        Assert.Null(AudioOutputBinding.Create("default", original with { DefaultOutput = new(0, "replacement-endpoint") }));
         Assert.False(binding.Matches(original with { DefaultOutput = null }));
         Assert.False(binding.Matches(original with { Devices = [AudioDeviceInfo.Default] }));
         Assert.Null(AudioOutputBinding.Create("default", original with { DefaultOutput = null }));
@@ -58,8 +59,8 @@ public sealed class AudioDeviceManagerTests
     private static readonly AudioDeviceInfo[] Devices =
     [
         AudioDeviceInfo.Default,
-        new AudioDeviceInfo(0, "USB Audio", "waveout-name:11111111-1111-1111-1111-111111111111"),
-        new AudioDeviceInfo(3, "HDMI", "waveout-name:33333333-3333-3333-3333-333333333333")
+        new AudioDeviceInfo(0, "USB Audio", "waveout-name:11111111-1111-1111-1111-111111111111") { EndpointId = "usb-endpoint" },
+        new AudioDeviceInfo(3, "HDMI", "waveout-name:33333333-3333-3333-3333-333333333333") { EndpointId = "hdmi-endpoint" }
     ];
 
     [Fact]

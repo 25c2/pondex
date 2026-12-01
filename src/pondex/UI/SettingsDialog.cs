@@ -25,6 +25,9 @@ public sealed class SettingsDialog : Form
     private readonly TextBox _projectNameText;
     private readonly TextBox _themeColorText;
     private readonly NumericUpDown _soundListColumns;
+    private readonly ProjectSettings _initialSettings;
+    private string _shownProjectName = string.Empty;
+    private string _shownThemeColor = string.Empty;
 
     public SettingsDialog(ProjectSettings settings, IReadOnlyList<AudioDeviceInfo> devices, bool requireOutputSelection = false)
         : this(settings, devices, requireOutputSelection, AudioDeviceInfo.Default.PersistentId, null)
@@ -35,6 +38,7 @@ public sealed class SettingsDialog : Form
         string? outputId, AudioOutputBinding? legacyCandidate)
     {
         Text = "設定";
+        _initialSettings = settings;
         _requireOutputSelection = requireOutputSelection;
         _showingLegacyCandidate = legacyCandidate is not null;
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -100,6 +104,8 @@ public sealed class SettingsDialog : Form
         Shown += (_, _) =>
         {
             SelectInitialOutput();
+            _shownProjectName = _projectNameText.Text;
+            _shownThemeColor = _themeColorText.Text;
             UpdateOutputConfirmation();
             if (_requireOutputSelection) { _deviceCombo.Focus(); }
         };
@@ -220,6 +226,14 @@ public sealed class SettingsDialog : Form
         Controls.Add(buttons);
         AcceptButton = _okButton;
         CancelButton = cancelButton;
+        _projectNameText.TextChanged += (_, _) => UpdateOutputConfirmation();
+        _themeColorText.TextChanged += (_, _) => UpdateOutputConfirmation();
+        _soundListColumns.ValueChanged += (_, _) => UpdateOutputConfirmation();
+        foreach (var check in new[] { _backgroundInputCheck, _silentLoopCheck, _fadeOutOnStopCheck,
+            _fadeOutOnStopAllCheck, _exclusiveGroupsCheck, _darkModeCheck, _detailedLoggingCheck })
+        {
+            check.CheckedChanged += (_, _) => UpdateOutputConfirmation();
+        }
         UpdateOutputConfirmation();
     }
 
@@ -306,7 +320,13 @@ public sealed class SettingsDialog : Form
             : _showingLegacyCandidate ? "旧出力先（確認）"
             : _requireOutputSelection && !OutputSelectionExplicit ? "出力（要選択）" : "出力デバイス";
         _deviceCombo.Enabled = !_outputRefreshFailed;
-        _okButton.Enabled = !_refreshingDevices && !_outputRefreshFailed && (!_requireOutputSelection || OutputSelectionExplicit);
+        var projectChanged = _projectNameText.Text != _shownProjectName || _themeColorText.Text != _shownThemeColor
+            || SoundListColumns != _initialSettings.SoundListColumns || BackgroundInput != _initialSettings.BackgroundInput
+            || SilentLoop != _initialSettings.SilentLoop || FadeOutOnStop != _initialSettings.FadeOutOnStop
+            || FadeOutOnStopAll != _initialSettings.FadeOutOnStopAll || ExclusiveGroups != _initialSettings.ExclusiveGroups
+            || DarkMode != _initialSettings.DarkMode || DetailedLogging != _initialSettings.DetailedLogging;
+        _okButton.Enabled = OutputSelectionExplicit ? !_refreshingDevices && !_outputRefreshFailed
+            : projectChanged || (!_refreshingDevices && !_outputRefreshFailed && !_requireOutputSelection);
     }
 
     internal bool OutputSelectionExplicit { get; private set; }
@@ -335,9 +355,9 @@ public sealed class SettingsDialog : Form
 
     internal (string Name, string ThemeColor) GetEditedProjectMetadata(ProjectMetadata current)
     {
-        var name = _projectNameText.Text == current.Name
+        var name = _projectNameText.Text == _shownProjectName
             ? current.Name : ProjectName.Length == 0 ? "名称未設定" : ProjectName;
-        var themeColor = _themeColorText.Text == current.ThemeColor ? current.ThemeColor : ThemeColor;
+        var themeColor = _themeColorText.Text == _shownThemeColor ? current.ThemeColor : ThemeColor;
         return (name, themeColor);
     }
 
@@ -345,5 +365,8 @@ public sealed class SettingsDialog : Form
     {
         _projectNameText.Text = metadata.Name;
         _themeColorText.Text = metadata.ThemeColor;
+        _shownProjectName = _projectNameText.Text;
+        _shownThemeColor = _themeColorText.Text;
+        UpdateOutputConfirmation();
     }
 }

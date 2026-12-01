@@ -1,4 +1,5 @@
 using pondex.Project;
+using pondex.Utility;
 
 namespace pondex.UI;
 
@@ -13,13 +14,19 @@ public sealed class TriggerDialog : Form
     private readonly ComboBox _targetSoundCombo;
     private readonly CheckBox _enabledCheck;
     private readonly TriggerEnableRules _enableRules;
+    private readonly IReadOnlyList<TriggerDefinition> _otherTriggers;
 
     public TriggerDialog(
         TriggerDefinition definition,
-        IReadOnlyList<SoundDefinition> sounds)
+        IReadOnlyList<SoundDefinition> sounds) : this(definition, sounds, [])
+    {
+    }
+
+    internal TriggerDialog(TriggerDefinition definition, IReadOnlyList<SoundDefinition> sounds, IReadOnlyList<TriggerDefinition> otherTriggers)
     {
         Definition = definition;
         _enableRules = new TriggerEnableRules(sounds);
+        _otherTriggers = otherTriggers;
         Text = "イベントトリガ";
         AutoScaleMode = AutoScaleMode.Dpi;
         FormBorderStyle = FormBorderStyle.Sizable;
@@ -86,11 +93,11 @@ public sealed class TriggerDialog : Form
         AddRow(root, 0, "状態", _enabledCheck);
         AddRow(root, 1, "メモ", _memoText);
         AddRow(root, 2, "トリガ条件", _typeCombo);
-        AddRow(root, 3, "指定時刻", _clockTime);
-        AddRow(root, 4, "経過秒", _elapsedSeconds);
-        AddRow(root, 5, "条件の音源", _sourceSoundCombo);
+        var timeLabel = AddRow(root, 3, "指定時刻", _clockTime);
+        var elapsedLabel = AddRow(root, 4, "経過秒", _elapsedSeconds);
+        var sourceLabel = AddRow(root, 5, "条件の音源", _sourceSoundCombo);
         AddRow(root, 6, "アクション", _actionCombo);
-        AddRow(root, 7, "対象音源", _targetSoundCombo);
+        AddRow(root, 7, "対象音源・グループ", _targetSoundCombo);
 
         var buttons = new FlowLayoutPanel
         {
@@ -119,11 +126,24 @@ public sealed class TriggerDialog : Form
                 && (type is not (TriggerType.SoundEnded or TriggerType.SoundElapsed)
                     || _sourceSoundCombo.SelectedItem is SoundItem { Missing: false });
         }
-        _typeCombo.SelectedValueChanged += (_, _) => { UpdateConditionControls(); UpdateAcceptButton(); };
+        void UpdateConditionRows()
+        {
+            UpdateConditionControls();
+            void SetVisible(int row, Label label, Control input)
+            {
+                label.Visible = input.Visible = input.Enabled;
+                root.RowStyles[row].Height = input.Enabled ? HeaderHeight.Scale(40, root.DeviceDpi) : 0;
+            }
+            SetVisible(3, timeLabel, _clockTime);
+            SetVisible(4, elapsedLabel, _elapsedSeconds);
+            SetVisible(5, sourceLabel, _sourceSoundCombo);
+        }
+        _typeCombo.SelectedValueChanged += (_, _) => { UpdateConditionRows(); UpdateAcceptButton(); };
+        root.DpiChangedAfterParent += (_, _) => UpdateConditionRows();
         _actionCombo.SelectedValueChanged += (_, _) => UpdateAcceptButton();
         _targetSoundCombo.SelectedValueChanged += (_, _) => UpdateAcceptButton();
         _sourceSoundCombo.SelectedValueChanged += (_, _) => UpdateAcceptButton();
-        UpdateConditionControls();
+        UpdateConditionRows();
         UpdateAcceptButton();
     }
 
@@ -153,6 +173,7 @@ public sealed class TriggerDialog : Form
 
         var edited = new TriggerDefinition
         {
+            Id = Definition.Id,
             Enabled = _enabledCheck.Checked,
             Memo = _memoText.Text,
             TriggerType = type,
@@ -171,7 +192,7 @@ public sealed class TriggerDialog : Form
                     : null
             }
         };
-        if (edited.Enabled && _enableRules.GetProblem(edited) is { } problem)
+        if (edited.Enabled && _enableRules.GetProblem(edited, _otherTriggers) is { } problem)
         {
             MessageBox.Show(this, problem, "イベントを有効にできません", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
@@ -330,15 +351,17 @@ public sealed class TriggerDialog : Form
         return names;
     }
 
-    private static void AddRow(TableLayoutPanel root, int row, string label, Control control)
+    private static Label AddRow(TableLayoutPanel root, int row, string text, Control control)
     {
-        root.Controls.Add(new Label
+        var label = new Label
         {
-            Text = label,
+            Text = text,
             Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.MiddleLeft
-        }, 0, row);
+        };
+        root.Controls.Add(label, 0, row);
         root.Controls.Add(control, 1, row);
+        return label;
     }
 
     private sealed record SoundItem(Guid Id, string Name, bool Missing = false)

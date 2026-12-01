@@ -13,8 +13,9 @@ public sealed record AudioOutputBinding(string ConfiguredId, AudioDeviceInfo Dev
         if (selected is null) { return null; }
         if (selected.DeviceNumber >= 0) { return new(configuredId, selected, null); }
         if (snapshot.DefaultOutput is not { DeviceNumber: >= 0 } preferred || string.IsNullOrWhiteSpace(preferred.EndpointId)) { return null; }
-        var physical = snapshot.Devices.SingleOrDefault(device => device.DeviceNumber == preferred.DeviceNumber);
-        return physical is null ? null : new(configuredId, physical, preferred.EndpointId);
+        var physical = snapshot.Devices.Where(device => device.DeviceNumber == preferred.DeviceNumber).Take(2).ToArray();
+        return physical.Length == 1 && string.Equals(physical[0].EndpointId, preferred.EndpointId, StringComparison.OrdinalIgnoreCase)
+            ? new(configuredId, physical[0], preferred.EndpointId) : null;
     }
 
     public bool Matches(AudioDeviceSnapshot snapshot)

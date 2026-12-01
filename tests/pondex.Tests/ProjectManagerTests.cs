@@ -5,6 +5,25 @@ namespace pondex.Tests;
 public sealed class ProjectManagerTests
 {
     [Fact]
+    public async Task OpeningBackupProtectsSourceAndCanSaveRecoveredProject()
+    {
+        using var directory = new TestDirectory();
+        var backup = directory.GetPath("show.pondex.bak");
+        var serializer = new ProjectSerializer();
+        await serializer.SaveAsync(backup, new ProjectModel { Project = new ProjectMetadata { Name = "復旧" } });
+        var original = await File.ReadAllBytesAsync(backup);
+        using var manager = new ProjectManager(serializer);
+        Assert.True(await manager.OpenAsync(backup));
+        Assert.True(manager.RequiresSaveAs);
+        Assert.True(manager.IsDirty);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => manager.SaveAsync());
+        await manager.SaveAsAsync(directory.GetPath("recovered.pondex"));
+        Assert.Equal(original, await File.ReadAllBytesAsync(backup));
+        Assert.False(manager.IsDirty);
+        Assert.Equal("復旧", manager.Current.Project.Name);
+    }
+
+    [Fact]
     public async Task SaveAsync_ClearsDirtyStateAndNotifiesHeaderConsumers()
     {
         using var directory = new TestDirectory();

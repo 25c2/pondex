@@ -402,18 +402,19 @@ public sealed class SoundCardTests
     }
 
     [Fact]
-    public void MissingLegacyFile_ShowsNoticeAndPreservesSamplePositionWhenOtherFieldsChange()
+    public void MissingLegacyFile_ShowsNoticeAndPreservesSamplePositionWhenOtherFieldsChange() => WinFormsTest.RunAsync(async () =>
     {
         using var directory = new TestDirectory();
         var sound = new SoundDefinition { File = directory.GetPath("missing.wav"), Loop = new LoopSettings { StartSample = 48000 } };
         using var card = new SoundCard(sound);
         card.EnsureDetailsCreated();
+        await card.LoopDisplayTask;
         Assert.Contains(Descendants(card).OfType<Label>(), label => label.Text.Contains("秒換算不可", StringComparison.Ordinal));
         Descendants(card).OfType<TrackBar>().Single().Value = 37;
         Descendants(card).OfType<Button>().Single(button => button.Text == "▶ 再生").PerformClick();
         Assert.Equal(48000, sound.Loop.StartSample);
         Assert.Equal(0, sound.Loop.StartSeconds);
-    }
+    });
 
     [Theory]
     [InlineData(44100)]
@@ -440,7 +441,7 @@ public sealed class SoundCardTests
     [Theory]
     [InlineData(44100)]
     [InlineData(48000)]
-    public void LegacyLoopDisplay_UsesSourceRateAndDoesNotRewriteUneditedSamples(int sampleRate)
+    public void LegacyLoopDisplay_UsesSourceRateAndDoesNotRewriteUneditedSamples(int sampleRate) => WinFormsTest.RunAsync(async () =>
     {
         using var directory = new TestDirectory();
         var path = directory.GetPath("rate.wav");
@@ -451,12 +452,13 @@ public sealed class SoundCardTests
         var sound = new SoundDefinition { File = path, Loop = new LoopSettings { StartSample = sampleRate * 2 } };
         using var card = new SoundCard(sound);
         card.EnsureDetailsCreated();
+        await card.LoopDisplayTask;
         var loopStart = Descendants(card).OfType<NumericUpDown>().Single(numeric => numeric.Maximum == 86400);
         Assert.Equal(2, loopStart.Value);
         Descendants(card).OfType<Button>().Single(button => button.Text == "▶ 再生").PerformClick();
         Assert.Equal(sampleRate * 2, sound.Loop.StartSample);
         Assert.Equal(0, sound.Loop.StartSeconds);
-    }
+    });
 
     private static void RaiseKeyDown(Control control, Keys key)
     {

@@ -8,7 +8,33 @@ internal sealed class TriggerEnableRules(IReadOnlyList<SoundDefinition> sounds)
     private readonly HashSet<string> _groups = sounds.Select(sound => sound.Group)
         .Where(group => !string.IsNullOrWhiteSpace(group)).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-    internal string? GetProblem(TriggerDefinition trigger)
+    private IEnumerable<Guid> Targets(TriggerDefinition trigger) => string.IsNullOrWhiteSpace(trigger.TargetGroup)
+        ? [trigger.TargetSoundId]
+        : sounds.Where(sound => string.Equals(sound.Group, trigger.TargetGroup, StringComparison.OrdinalIgnoreCase)).Select(sound => sound.Id);
+
+    private static bool IsSoundPlayback(TriggerDefinition trigger) =>
+        trigger.Action == TriggerAction.Play && trigger.TriggerType is TriggerType.SoundEnded or TriggerType.SoundElapsed;
+
+    internal string? PlaybackCycleProblem(TriggerDefinition trigger, IEnumerable<TriggerDefinition> triggers)
+    {
+        if (!IsSoundPlayback(trigger) || trigger.Parameters.SourceSoundId is not { } source) { return null; }
+        var pending = new Stack<Guid>(Targets(trigger));
+        var visited = new HashSet<Guid>();
+        var connections = triggers.Where(other => other.Id != trigger.Id && other.Enabled && !other.TargetGroupOnHold && IsSoundPlayback(other))
+            .ToLookup(other => other.Parameters.SourceSoundId);
+        while (pending.TryPop(out var soundId))
+        {
+            if (soundId == source) { return "再生イベントが循環する条件"; }
+            if (!visited.Add(soundId)) { continue; }
+            foreach (var other in connections[soundId])
+            {
+                foreach (var target in Targets(other)) { pending.Push(target); }
+            }
+        }
+        return null;
+    }
+
+    internal string? GetProblem(TriggerDefinition trigger, IEnumerable<TriggerDefinition>? triggers = null)
     {
         if (trigger.TargetGroupOnHold) { return "保留中の対象"; }
         if (!Enum.IsDefined(trigger.Action) || !Enum.IsDefined(trigger.TriggerType)) { return "不明な条件・操作"; }
@@ -29,6 +55,6 @@ internal sealed class TriggerEnableRules(IReadOnlyList<SoundDefinition> sounds)
         {
             return "時刻・経過時間の未指定または範囲外";
         }
-        return null;
+        return PlaybackCycleProblem(trigger, triggers ?? []);
     }
 }

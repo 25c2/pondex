@@ -221,7 +221,7 @@ public sealed class EditingLockTests
 
     private static MainForm CreateForm(ProjectManager manager, AudioEngine engine, string directory) =>
         new(manager, engine, new AudioDeviceManager(() => new AudioDeviceSnapshot(
-            [AudioDeviceInfo.Default, new AudioDeviceInfo(0, "Test output", "test-output")], new DefaultOutputIdentity(0, "test-endpoint"))),
+            [AudioDeviceInfo.Default, new AudioDeviceInfo(0, "Test output", "test-output") { EndpointId = "test-endpoint" }], new DefaultOutputIdentity(0, "test-endpoint"))),
             new TriggerEngine(), new NullLogger(), directory, null, null, WinFormsTest.RememberDefaultOutput(directory, new NullLogger()))
         { ShowInTaskbar = false, Opacity = 0, Font = UiTheme.CreateFont(10F) };
 

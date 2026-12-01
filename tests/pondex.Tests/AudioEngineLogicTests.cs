@@ -351,10 +351,14 @@ public sealed class AudioEngineLogicTests
         });
         var failure = new TaskCompletionSource<OutputDeviceFallbackEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
         engine.OutputDeviceFallback += (_, args) => failure.TrySetResult(args);
+        engine.PlaybackFailed += (_, _) => throw new InvalidOperationException("failed subscriber");
+        var notified = 0;
+        engine.PlaybackFailed += (_, _) => notified++;
         engine.SelectOutputDevice(3);
         var sound = new SoundDefinition();
         await engine.PlayAsync(sound, path);
         outputs[0].RaisePlaybackFailure(withoutException ? null : new InvalidOperationException("device unplugged"));
+        if (!withoutException) { Assert.Equal(1, notified); }
         Assert.False((await failure.Task.WaitAsync(TimeSpan.FromSeconds(2))).Recovered);
         Assert.Empty(engine.GetActiveSoundIds());
         Assert.Equal(3, engine.OutputDeviceNumber);
@@ -518,6 +522,58 @@ public sealed class AudioEngineLogicTests
         await logger.DisposeAsync();
         Assert.Contains($"play discarded: sound={sound.Id}", logWriter.ToString());
         Assert.Contains("reason=superseded", logWriter.ToString());
+    }
+
+    [Fact]
+    public async Task ProjectSwitchWithSameSoundIdDoesNotWaitForOldDecoder()
+    {
+        using var directory = new TestDirectory();
+        var oldFile = CreateWaveFile(directory.GetPath("old.wav"));
+        var newFile = CreateWaveFile(directory.GetPath("new.wav"));
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var engine = new AudioEngine(new NullLogger(), (_, _) => new FakeAudioOutput(),
+            prepareSound: (sound, file, format, completed) =>
+            {
+                if (file == oldFile)
+                {
+                    entered.TrySetResult();
+                    if (!release.Wait(TimeSpan.FromSeconds(10))) { throw new TimeoutException(); }
+                }
+                return SoundInstance.Create(sound, file, format, completed);
+            });
+        var previous = new SoundDefinition();
+        var oldPlay = engine.StartPlaybackAsync(previous, oldFile);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            engine.ResetProjectPlayback();
+            Assert.Equal(PlaybackStartResult.Started,
+                await engine.StartPlaybackAsync(new SoundDefinition { Id = previous.Id }, newFile).WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        finally { release.Set(); }
+        Assert.Equal(PlaybackStartResult.Cancelled, await oldPlay);
+        Assert.Equal(previous.Id, Assert.Single(engine.GetActiveSoundIds()));
+    }
+
+    [Fact]
+    public async Task ExclusiveSwitchKeepsPlayingPeerWhenNextFileIsMissing()
+    {
+        using var directory = new TestDirectory();
+        var path = CreateWaveFile(directory.GetPath("tone.wav"));
+        using var engine = CreateEngine(out _);
+        var previous = new SoundDefinition();
+        var next = new SoundDefinition();
+        await engine.PlayAsync(previous, path);
+        var missing = directory.GetPath("missing.wav");
+        Assert.Equal(PlaybackStartResult.Missing,
+            await engine.StartProjectPlaybackAsync(next, missing, () => missing, null, null, [previous.Id], true, 2));
+        Assert.Equal(previous.Id, Assert.Single(engine.GetActiveSoundIds()));
+        Assert.Equal(PlaybackStartResult.Started,
+            await engine.StartProjectPlaybackAsync(next, path, () => path, null, null, [previous.Id], true, 3));
+        Assert.Equal(PlaybackStartResult.Cancelled,
+            await engine.StartProjectPlaybackAsync(previous, path, () => path, null, null, submittedOrder: 1));
+        Assert.Equal(next.Id, Assert.Single(engine.GetActiveSoundIds()));
     }
 
     [Fact]

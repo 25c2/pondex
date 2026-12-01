@@ -287,6 +287,30 @@ public sealed class PonDashiImportTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Import_RecoversPortablePlusFromOriginalBasename(bool ambiguous)
+    {
+        using var directory = new TestDirectory();
+        var project = directory.GetPath("show");
+        var original = directory.GetPath("before/02 + step.wav");
+        var portable = directory.GetPath("moved/02 + step.wav");
+        await File.WriteAllBytesAsync(original, [1]);
+        await File.WriteAllBytesAsync(portable, [2]);
+        if (ambiguous) { await File.WriteAllBytesAsync(directory.GetPath("moved/02   step.wav"), [3]); }
+        await File.WriteAllTextAsync(project, $"""
+            <ProjectSettings><masterVolume>500</masterVolume><element><SoundElement>
+            <filePath>{SecurityElement.Escape(original)}</filePath><filePathRel>moved/02   step.wav</filePathRel><volume>30</volume>
+            </SoundElement></element></ProjectSettings>
+            """);
+
+        var result = await new ProjectSerializer().LoadAsync(project);
+        var sound = Assert.Single(result.Sounds);
+        Assert.Equal(ambiguous ? string.Empty : portable, sound.File);
+        Assert.Equal(ambiguous, result.MissingSoundIds.Contains(sound.Id));
+    }
+
+    [Theory]
     [InlineData("<!DOCTYPE ProjectSettings [<!ELEMENT ProjectSettings ANY>]><ProjectSettings><element /></ProjectSettings>")]
     [InlineData("<Unrelated><element /></Unrelated>")]
     [InlineData("<ProjectSettings><element><Unsupported /></element></ProjectSettings>")]

@@ -61,6 +61,8 @@ public sealed class MainForm : Form
     private readonly List<ToolStripItem> _saveCommands = [];
     private DateTimeOffset _nextDeviceAvailabilityCheck = DateTimeOffset.MinValue;
     private long _playbackGeneration;
+    private long _nextPlaybackOrder;
+    private long _backgroundInputEpoch = -1;
     private bool _outputUnavailable;
     private bool _outputNeedsReselection;
     private readonly OutputDevicePreferences? _outputPreferences;
@@ -77,6 +79,8 @@ public sealed class MainForm : Form
     private bool _manualEmergencyStopping;
     private Task _manualEmergencyStopTask = Task.CompletedTask;
     private Task _outputConfigurationTask = Task.CompletedTask;
+    private Task _outputDriverTask = Task.CompletedTask;
+    private bool OutputDriverBusy => !_outputDriverTask.IsCompleted;
     private Task _deviceCheckTask = Task.CompletedTask;
     private long _outputConfigurationVersion;
     private readonly Dictionary<Guid, long> _uiPlayVersions = [];
@@ -94,6 +98,8 @@ public sealed class MainForm : Form
     private (DateTimeOffset WallTime, long Timestamp)? _previousClockTick;
     private bool _systemSuspended;
     private bool _interactiveResize;
+    private int _soundCardResizeVersion;
+    private Task _soundCardResizeTask = Task.CompletedTask;
     private Task _resumeOutputCheck = Task.CompletedTask;
 
     public MainForm(
@@ -160,7 +166,7 @@ public sealed class MainForm : Form
             out _masterVolume,
             out _masterMute);
         root.Controls.Add(header, 0, 1);
-        _deviceLabel.Click += async (_, _) => await ShowSettings();
+        ((LinkLabel)_deviceLabel).LinkClicked += async (_, _) => await ShowSettings();
         _deviceLabel.Cursor = Cursors.Hand;
         _deviceLabel.AccessibleDescription = "クリックして出力デバイスの設定を開く";
         _headerGrip = new HeaderResizeGrip();
@@ -220,7 +226,8 @@ public sealed class MainForm : Form
         _triggerPanel = new TriggerPanel { Dock = DockStyle.Fill };
         _triggerPanel.DefinitionsChanged += (_, _) =>
         {
-            _triggerEngine.SetTriggers(_projectManager.Current.Triggers, preserveRuntimeState: true);
+            _triggerEngine.SetTriggers(_projectManager.Current.Triggers, preserveRuntimeState: true,
+                currentStopwatchElapsed: _stopwatch.Elapsed);
             _projectManager.MarkDirty(shortcutBindingsChanged: false);
         };
         _triggerPanel.OperationCompleted += (message, warning) => SetStatus(message, warning);
@@ -240,6 +247,8 @@ public sealed class MainForm : Form
         };
         _statusLabel = new ToolStripStatusLabel("準備完了")
         {
+            AutoSize = false,
+            Width = 0,
             Spring = true,
             TextAlign = ContentAlignment.MiddleLeft,
             ForeColor = SystemColors.ControlText,
@@ -330,11 +339,11 @@ public sealed class MainForm : Form
         DragEnter += OnDragEnter;
         DragDrop += OnDragDrop;
         ResizeBegin += (_, _) => _interactiveResize = true;
-        Resize += (_, _) => { if (!_interactiveResize) { ResizeSoundCards(); } };
+        Resize += (_, _) => { if (!_interactiveResize) { _ = ResizeSoundCards(); } };
         ResizeEnd += (_, _) =>
         {
             _interactiveResize = false;
-            ResizeSoundCards();
+            _ = ResizeSoundCards();
         };
         FormClosing += OnFormClosing;
         FormClosed += OnFormClosed;
@@ -381,7 +390,7 @@ public sealed class MainForm : Form
         var soundOrder = new ToolStripMenuItem("並び替え(&L)…", null, (_, _) => ShowSoundOrder());
         var diagnostics = new ToolStripMenuItem("動作診断(&D)…", null, async (_, _) => await RunSelfTestAsync());
         _preflightMenuItem = new ToolStripMenuItem("音源ファイルの読み取り確認…", null, async (_, _) => await ToggleSoundPreflightAsync(SoundCheckMode.Read));
-        _decodeCheckMenuItem = new ToolStripMenuItem("音源のデコード確認…", null, async (_, _) => await ToggleSoundPreflightAsync(SoundCheckMode.Decode));
+        _decodeCheckMenuItem = new ToolStripMenuItem("音源の冒頭デコード確認…", null, async (_, _) => await ToggleSoundPreflightAsync(SoundCheckMode.Decode));
         _preflightResultsMenuItem = new ToolStripMenuItem("音源の確認結果…", null, (_, _) => ShowSoundPreflightResult()) { Enabled = false };
         var timings = new ToolStripMenuItem("再生開始を計測") { CheckOnClick = true };
         timings.CheckedChanged += (_, _) =>
@@ -461,7 +470,17 @@ public sealed class MainForm : Form
         header.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
 
         projectLabel = HeaderLabel("新しいプロジェクト", 11, FontStyle.Bold);
-        deviceLabel = HeaderLabel("出力: Windows 既定", 10, FontStyle.Regular);
+        deviceLabel = new LinkLabel
+        {
+            Text = "出力: 未確認",
+            ForeColor = Color.White,
+            Dock = DockStyle.Fill,
+            AutoEllipsis = true,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Font = UiTheme.CreateFont(10, FontStyle.Regular),
+            LinkBehavior = LinkBehavior.HoverUnderline,
+            TabStop = true
+        };
         clockModeLabel = HeaderLabel("時計", 10, FontStyle.Bold);
         clockLabel = HeaderLabel("00:00:00", 16, FontStyle.Bold);
         clockLabel.TextAlign = ContentAlignment.MiddleCenter;
@@ -475,6 +494,15 @@ public sealed class MainForm : Form
         stopAllButton.Tag = UiTheme.StopButtonRole;
         stopAllButton.ForeColor = Color.White;
         stopAllButton.Font = new Font(Font.FontFamily, 14, FontStyle.Bold);
+        var emergencyButton = HeaderButton("緊急停止", Color.FromArgb(145, 24, 35));
+        emergencyButton.Tag = UiTheme.DangerButtonRole;
+        emergencyButton.Click += (_, _) => QueueEmergencyStop();
+        _headerToolTip.SetToolTip(emergencyButton, "全音源を即時停止してイベントを休止します。Ctrl+Shift+Rでも操作できます。");
+        var stopControls = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = Padding.Empty };
+        stopControls.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        stopControls.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        stopControls.Controls.Add(stopAllButton, 0, 0);
+        stopControls.Controls.Add(emergencyButton, 0, 1);
         var modeButton = HeaderButton("時計 / SW", SystemColors.Control);
         var startButton = HeaderButton("開始", SystemColors.Control);
         _stopwatchToggleButton = startButton;
@@ -561,8 +589,8 @@ public sealed class MainForm : Form
         header.Controls.Add(startButton, 3, 1);
         header.Controls.Add(resetButton, 4, 1);
         header.Controls.Add(addButton, 4, 0);
-        header.Controls.Add(stopAllButton, 5, 0);
-        header.SetRowSpan(stopAllButton, 2);
+        header.Controls.Add(stopControls, 5, 0);
+        header.SetRowSpan(stopControls, 2);
 
         var projectLabelControl = projectLabel;
         var deviceLabelControl = deviceLabel;
@@ -617,8 +645,7 @@ public sealed class MainForm : Form
                 var sliderWidth = (int)Math.Ceiling(80 * scale);
                 var muteWidth = TextRenderer.MeasureText("ミュート中", masterMuteControl.Font,
                     Size.Empty, TextFormatFlags.SingleLine).Width + (int)Math.Ceiling(16 * scale);
-                var muteColumnWidth = Math.Max(muteWidth, masterMuteControl.GetPreferredSize(Size.Empty).Width)
-                    + masterMuteControl.Margin.Horizontal;
+                var muteColumnWidth = muteWidth + masterMuteControl.Margin.Horizontal;
                 masterPanel.ColumnStyles[4].Width = muteColumnWidth;
                 masterPanel.MinimumSize = new Size(
                     masterCaption.GetPreferredSize(Size.Empty).Width + masterCaption.Margin.Horizontal
@@ -637,7 +664,7 @@ public sealed class MainForm : Form
                     Math.Max(105 * scale, RequiredWidth(clockLabelControl)),
                     Math.Max(80 * scale, Math.Max(RequiredWidth(modeButton), RequiredWidth(startButton))),
                     Math.Max(85 * scale, Math.Max(RequiredWidth(resetButton), RequiredWidth(addButton))),
-                    Math.Max(100 * scale, RequiredWidth(stopAllButton))
+                    Math.Max(100 * scale, Math.Max(RequiredWidth(stopAllButton), RequiredWidth(emergencyButton)))
                 };
                 var wideMinimum = Math.Max((int)(1250 * scale),
                     (int)Math.Ceiling(wideColumns.Sum() + 125 * scale + header.Padding.Horizontal));
@@ -655,7 +682,8 @@ public sealed class MainForm : Form
                     Math.Max(masterVolumeControl.Height + masterVolumeControl.Margin.Vertical,
                         masterMuteControl.Height + masterMuteControl.Margin.Vertical));
                 var wideRowHeight = Math.Max(Math.Max(30 * scale, MasterRowHeight() / 2f), new Control[] {
-                    clockLabelControl, clockModeLabelControl, modeButton, startButton, resetButton, addButton }.Max(RequiredHeight));
+                    clockLabelControl, clockModeLabelControl, modeButton, startButton, resetButton, addButton,
+                    stopAllButton, emergencyButton }.Max(RequiredHeight));
                 _minimumHeaderHeight = (int)Math.Ceiling(compact ? compactHeights.Sum() : 2 * wideRowHeight)
                     + header.Padding.Vertical + header.Margin.Vertical;
                 if (header.Parent is TableLayoutPanel parent) { ApplyHeaderHeight(parent); }
@@ -664,6 +692,7 @@ public sealed class MainForm : Form
                     if (compact)
                     {
                         for (var row = 0; row < compactHeights.Length; row++) { header.RowStyles[row].Height = compactHeights[row]; }
+                        header.ColumnStyles[2].Width = wideColumns[4];
                     }
                     else
                     {
@@ -683,9 +712,9 @@ public sealed class MainForm : Form
                 header.RowCount = compact ? 4 : 2;
                 if (compact)
                 {
-                    header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-                    header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
-                    header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
+                    header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 62));
+                    header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38));
+                    header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, wideColumns[4]));
                     foreach (var height in compactHeights)
                     {
                         header.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
@@ -706,8 +735,8 @@ public sealed class MainForm : Form
                     header.Controls.Add(compactStopwatchButtons, 0, 3);
                     header.Controls.Add(addButton, 1, 3);
                     header.SetColumnSpan(addButton, 1);
-                    header.Controls.Add(stopAllButton, 2, 2);
-                    header.SetRowSpan(stopAllButton, 2);
+                    header.Controls.Add(stopControls, 2, 2);
+                    header.SetRowSpan(stopControls, 2);
                 }
                 else
                 {
@@ -732,8 +761,8 @@ public sealed class MainForm : Form
                     header.Controls.Add(addButton, 4, 0);
                     header.SetColumnSpan(addButton, 1);
                     header.Controls.Add(resetButton, 4, 1);
-                    header.Controls.Add(stopAllButton, 5, 0);
-                    header.SetRowSpan(stopAllButton, 2);
+                    header.Controls.Add(stopControls, 5, 0);
+                    header.SetRowSpan(stopControls, 2);
                 }
 
                 header.ResumeLayout(true);
@@ -744,7 +773,7 @@ public sealed class MainForm : Form
 
         foreach (var control in new Control[] { masterCaption, masterVolumeValue, masterUnit, masterMuteControl,
             clockLabelControl, clockModeLabelControl, projectLabelControl, deviceLabelControl, addButton, stopAllButton,
-            modeButton, startButton, resetButton })
+            modeButton, startButton, resetButton, emergencyButton })
         {
             control.FontChanged += (_, _) => ArrangeHeader(force: true);
         }
@@ -868,7 +897,7 @@ public sealed class MainForm : Form
             SetStatus("編集ロック中です。変更するには画面下のロックを解除してください。", true);
             return false;
         }
-        return !_manualEmergencyStopping && !_projectOperationInProgress && _diagnosticCancellation is null;
+        return !_manualEmergencyStopping && !OutputDriverBusy && !_projectOperationInProgress && _diagnosticCancellation is null;
     }
 
     private void SetEditingLocked(bool locked)
@@ -889,10 +918,10 @@ public sealed class MainForm : Form
 
     private void ApplyEditingLock()
     {
-        var editable = !_manualEmergencyStopping && !_editingLocked && !_projectOperationInProgress && _diagnosticCancellation is null;
+        var editable = !_manualEmergencyStopping && !OutputDriverBusy && !_editingLocked && !_projectOperationInProgress && _diagnosticCancellation is null;
         foreach (var command in _editingCommands) { command.Enabled = editable; }
         _addSoundButton.Enabled = editable;
-        var masterEditable = !_manualEmergencyStopping && !_editingLocked && !_projectOperationInProgress;
+        var masterEditable = !_manualEmergencyStopping && !OutputDriverBusy && !_editingLocked && !_projectOperationInProgress;
         _masterVolume.Enabled = masterEditable;
         _masterVolumeValue.Enabled = masterEditable;
         _masterMute.Enabled = masterEditable;
@@ -924,8 +953,10 @@ public sealed class MainForm : Form
         _preflightResultsMenuItem.Enabled = false;
         var wasSuspended = _triggerEngine.IsSuspended;
         InvalidatePendingPlayback();
+        _uiPlayVersions.Clear();
         _triggerEngine.Suspend();
-        _audioEngine.StopAll();
+        if (_audioEngine is AudioEngine engine) { engine.ResetProjectPlayback(); }
+        else { _audioEngine.StopAll(); }
         _stopwatch.Reset();
         _triggerEngine.SetTriggers(_projectManager.Current.Triggers);
         if (!wasSuspended) { _triggerEngine.Resume(DateTimeOffset.Now, _stopwatch.Elapsed, _stopwatch.IsRunning); }
@@ -975,6 +1006,7 @@ public sealed class MainForm : Form
         }
 
         CancelSoundPreflight();
+        string? recoverFrom = null;
         try
         {
             SetProjectOperationBusy(true);
@@ -1033,12 +1065,38 @@ public sealed class MainForm : Form
         catch (Exception exception)
         {
             _logger.Error($"プロジェクトを開けません: {path}", exception);
-            MessageBox.Show(this, exception.Message, "プロジェクト読込エラー", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            var backup = FindRecoveryBackup(path);
+            if (backup is null)
+            {
+                MessageBox.Show(this, exception.Message, "プロジェクト読込エラー", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            else if (MessageBox.Show(this,
+                $"{exception.Message}\n\nバックアップの更新日時: {backup.Value.Modified:g}\nバックアップを開きますか？復旧内容は「名前を付けて保存」で保存できます。",
+                "プロジェクト読込エラー", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
+            {
+                recoverFrom = backup.Value.Path;
+            }
         }
         finally
         {
             SetProjectOperationBusy(false);
         }
+        if (recoverFrom is not null) { await OpenProjectAsync(recoverFrom); }
+    }
+
+    private static (string Path, DateTime Modified)? FindRecoveryBackup(string path)
+    {
+        if (!string.Equals(Path.GetExtension(path), ".pondex", StringComparison.OrdinalIgnoreCase)) { return null; }
+        try
+        {
+            var requested = Path.GetFullPath(path) + ".bak";
+            var backup = ProjectPath.GetSafeFullPath(requested, "バックアップ");
+            if (!string.Equals(requested, backup, StringComparison.OrdinalIgnoreCase) || !File.Exists(backup)) { return null; }
+            return (backup, File.GetLastWriteTime(backup));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException
+            or InvalidOperationException or NotSupportedException)
+        { return null; }
     }
 
     private async Task<bool> SaveProjectAsync(bool forceSaveAs)
@@ -1132,7 +1190,11 @@ public sealed class MainForm : Form
         {
             if (timing is not null) { timing.Outcome = "failed"; }
             _logger.Error("プロジェクトを保存できません。", exception);
-            SetStatus($"保存できません: {exception.Message}", true);
+            if (exception is IOException or UnauthorizedAccessException)
+            {
+                SetStatus("保存できません。使用中のファイルを閉じて再試行するか、名前を付けて保存してください。", true, exception.Message);
+            }
+            else { SetStatus($"保存できません: {exception.Message}", true); }
             return false;
         }
         finally
@@ -1206,7 +1268,7 @@ public sealed class MainForm : Form
                     AddSoundCard(sound);
                 }
 
-                ResizeSoundCards();
+                _ = ResizeSoundCards();
             }
             finally
             {
@@ -1240,7 +1302,7 @@ public sealed class MainForm : Form
                 AddSoundCard(sound);
             }
 
-            ResizeSoundCards();
+            _ = ResizeSoundCards();
             RefreshTriggerData();
         }
         finally
@@ -1287,7 +1349,7 @@ public sealed class MainForm : Form
             await Task.Yield();
         }
 
-        ResizeSoundCards();
+        await ResizeSoundCards();
         RefreshTriggerData();
     }
 
@@ -1300,7 +1362,7 @@ public sealed class MainForm : Form
         card.PauseRequested += (_, _) => PauseSound(sound.Id);
         card.ResumeRequested += (_, _) =>
         {
-            if (!_manualEmergencyStopping) { _audioEngine.Resume(sound.Id); }
+            if (!_manualEmergencyStopping && !OutputDriverBusy) { _audioEngine.Resume(sound.Id); }
         };
         card.FileBrowseRequested += (_, _) => BrowseReplacementFile(sound, card);
         card.DeleteRequested += (_, _) => DeleteSound(sound, card);
@@ -1309,7 +1371,7 @@ public sealed class MainForm : Form
         card.GroupChangeCommitted += (_, eventArgs) => OnSoundGroupChangeCommitted(card, eventArgs);
         card.VolumeFadeRequested += (_, eventArgs) =>
         {
-            if (!_manualEmergencyStopping) { _audioEngine.FadeVolume(sound.Id, eventArgs.TargetVolume, eventArgs.Duration); }
+            if (!_manualEmergencyStopping && !OutputDriverBusy) { _audioEngine.FadeVolume(sound.Id, eventArgs.TargetVolume, eventArgs.Duration); }
             _projectManager.MarkDirty(shortcutBindingsChanged: false);
         };
         var displayName = sound.Name;
@@ -1317,7 +1379,7 @@ public sealed class MainForm : Form
         var assignedGroup = sound.Group;
         card.DefinitionChanged += (_, _) =>
         {
-            if (!_manualEmergencyStopping) { _audioEngine.ApplyLiveSettings(sound); }
+            if (!_manualEmergencyStopping && !OutputDriverBusy) { _audioEngine.ApplyLiveSettings(sound); }
             if (!string.Equals(displayName, sound.Name, StringComparison.Ordinal))
             {
                 displayName = sound.Name;
@@ -1331,7 +1393,7 @@ public sealed class MainForm : Form
         };
         card.SetEditingLocked(_manualEmergencyStopping || _editingLocked || _projectOperationInProgress);
         card.UpdateState(_projectManager.Current.MissingSoundIds.Contains(sound.Id)
-            ? PlaybackState.Missing : _manualEmergencyStopping ? PlaybackState.Stopped : _audioEngine.GetState(sound.Id));
+            ? PlaybackState.Missing : _manualEmergencyStopping || OutputDriverBusy ? PlaybackState.Stopped : _audioEngine.GetState(sound.Id));
         _soundCards[sound.Id] = card;
         _soundList.Controls.Add(card);
     }
@@ -1474,7 +1536,7 @@ public sealed class MainForm : Form
         _soundList.Controls.Remove(card);
         card.Dispose();
         RefreshTriggerData(resetEngine: false);
-        ResizeSoundCards();
+        _ = ResizeSoundCards();
         _projectManager.MarkDirty();
         var suffix = result.RelatedSettingsRemoved == 0
             ? string.Empty
@@ -1525,8 +1587,16 @@ public sealed class MainForm : Form
         return new SoundRemovalResult(true, removedTriggerCount + removedGroupSettings);
     }
 
-    private void ResizeSoundCards()
+    private Task ResizeSoundCards()
     {
+        var version = ++_soundCardResizeVersion;
+        return _soundCardResizeTask = ResizeSoundCardsAsync(_soundCardResizeTask, version);
+    }
+
+    private async Task ResizeSoundCardsAsync(Task previous, int version)
+    {
+        await previous;
+        if (IsDisposed || Disposing || version != _soundCardResizeVersion) { return; }
         const int minimumCardWidth = 340;
         const int gap = 12;
         var availableWidth = Math.Max(minimumCardWidth, _soundList.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - 20);
@@ -1534,16 +1604,24 @@ public sealed class MainForm : Form
         var columnsThatFit = Math.Max(1, availableWidth / (minimumCardWidth + gap));
         var columns = Math.Min(requestedColumns, columnsThatFit);
         var width = Math.Max(minimumCardWidth, (availableWidth - (columns * gap)) / columns);
-        if (_soundCards.Values.All(card => card.Width == width)) { return; }
+        var cards = _soundCards.Values.Where(card => card.Width != width).ToArray();
+        if (cards.Length == 0) { return; }
         _soundList.SuspendLayout();
         try
         {
-            foreach (var card in _soundCards.Values)
+            var slice = Stopwatch.GetTimestamp();
+            foreach (var card in cards)
             {
-                if (card.Width != width) { card.Width = width; }
+                if (IsDisposed || Disposing || version != _soundCardResizeVersion) { return; }
+                if (!card.IsDisposed) { card.Width = width; }
+                if (Stopwatch.GetElapsedTime(slice).TotalMilliseconds >= 20)
+                {
+                    await Task.Delay(1);
+                    slice = Stopwatch.GetTimestamp();
+                }
             }
         }
-        finally { _soundList.ResumeLayout(performLayout: true); }
+        finally { if (!_soundList.IsDisposed) { _soundList.ResumeLayout(performLayout: true); } }
     }
 
     private void ShowMissingSounds()
@@ -1721,7 +1799,7 @@ public sealed class MainForm : Form
         if (_preflightResult is not { } result) { return; }
         using var dialog = new Form
         {
-            Text = result.Mode == SoundCheckMode.Read ? "先頭の読み取り結果" : "デコード確認結果",
+            Text = result.Mode == SoundCheckMode.Read ? "先頭の読み取り結果" : "冒頭デコード確認結果",
             ClientSize = new Size(620, 340),
             AutoScaleMode = AutoScaleMode.Dpi,
             StartPosition = FormStartPosition.CenterParent
@@ -1744,14 +1822,14 @@ public sealed class MainForm : Form
     private Task<PlaybackStartResult> PlaySoundAsync(Guid soundId) =>
         PlaySoundFromAsync(soundId, "mouse", Stopwatch.GetTimestamp());
 
-    private async Task<PlaybackStartResult> PlaySoundFromAsync(Guid soundId, string origin, long processedAt, bool exclusive = false)
+    private async Task<PlaybackStartResult> PlaySoundFromAsync(Guid soundId, string origin, long processedAt, bool exclusive = false, bool batch = false)
     {
         CancelSoundPreflight();
         var detailed = _logger.DetailedLoggingEnabled;
         var timing = detailed || _audioEngine.PlaybackTimingEnabled ? new OperationTiming(processedAt) : null;
         try
         {
-            return await PlaySoundCoreAsync(soundId, timing, processedAt, exclusive);
+            return await PlaySoundCoreAsync(soundId, timing, processedAt, exclusive, batch);
         }
         finally
         {
@@ -1764,7 +1842,7 @@ public sealed class MainForm : Form
         }
     }
 
-    private async Task<PlaybackStartResult> PlaySoundCoreAsync(Guid soundId, OperationTiming? timing, long processedAt, bool exclusive)
+    private async Task<PlaybackStartResult> PlaySoundCoreAsync(Guid soundId, OperationTiming? timing, long processedAt, bool exclusive, bool batch)
     {
         void SetOutcome(string outcome)
         {
@@ -1784,20 +1862,13 @@ public sealed class MainForm : Form
             SetOutcome("sound_removed");
             return PlaybackStartResult.Cancelled;
         }
-        if ((exclusive || project.Settings.ExclusiveGroups) && !string.IsNullOrWhiteSpace(sound.Group))
-        {
-            var group = sound.Group.Trim();
-            var active = _audioEngine.GetActiveSoundIds().ToHashSet();
-            foreach (var peer in project.Sounds)
-            {
-                if (peer.Id != soundId && (active.Contains(peer.Id) || _pendingPlayback.ContainsKey(peer.Id))
-                    && string.Equals(peer.Group.Trim(), group, StringComparison.OrdinalIgnoreCase))
-                {
-                    StopSound(peer.Id, immediately: exclusive);
-                }
-            }
-        }
+        var peers = !batch && (exclusive || project.Settings.ExclusiveGroups) && !string.IsNullOrWhiteSpace(sound.Group)
+            ? project.Sounds.Where(peer => peer.Id != soundId
+                && string.Equals(peer.Group.Trim(), sound.Group.Trim(), StringComparison.OrdinalIgnoreCase))
+                .Select(peer => peer.Id).ToArray()
+            : [];
         var generation = Interlocked.Read(ref _playbackGeneration);
+        var submittedOrder = ++_nextPlaybackOrder;
         var version = _uiPlayVersions.GetValueOrDefault(soundId) + 1;
         _uiPlayVersions[soundId] = version;
         bool IsCurrent() => !IsDisposed && !Disposing && generation == Interlocked.Read(ref _playbackGeneration)
@@ -1837,10 +1908,10 @@ public sealed class MainForm : Form
                 if (!engine.NeedsOutputOpen || await ProbeBoundOutputAsync(binding, token)) { return; }
                 outputChanged = true;
                 throw new InvalidOperationException("再生準備中に出力先を確認できなくなりました。");
-            }, timing);
+            }, timing, peers, exclusive, submittedOrder);
             if (outputChanged)
             {
-                MarkOutputChanged(binding);
+                await MarkOutputChanged(binding);
                 SetOutcome("output_changed_during_prepare");
             }
         }
@@ -1856,6 +1927,10 @@ public sealed class MainForm : Form
                     return PlaybackStartResult.Cancelled;
                 }
                 await _audioEngine.PlayAsync(sound, resolved);
+                if (IsCurrent())
+                {
+                    foreach (var peer in peers) { StopSound(peer, immediately: exclusive); }
+                }
                 SetOutcome("started");
             }
             catch (Exception exception)
@@ -1915,7 +1990,7 @@ public sealed class MainForm : Form
 
     private void PauseSound(Guid soundId)
     {
-        if (_manualEmergencyStopping) { return; }
+        if (_manualEmergencyStopping || OutputDriverBusy) { return; }
         // A pending decoder cannot be paused before it joins the mixer.
         // Cancel the pending request before pausing any already playing instance.
         if (_pendingPlayback.ContainsKey(soundId))
@@ -1935,7 +2010,7 @@ public sealed class MainForm : Form
 
     private void StopSound(Guid soundId, bool immediately = false)
     {
-        if (_manualEmergencyStopping) { return; }
+        if (_manualEmergencyStopping || OutputDriverBusy) { return; }
         _uiPlayVersions[soundId] = _uiPlayVersions.GetValueOrDefault(soundId) + 1;
         if (immediately) { _audioEngine.StopImmediately(soundId); }
         else { _audioEngine.Stop(soundId); }
@@ -1944,7 +2019,7 @@ public sealed class MainForm : Form
 
     private void StopAll(bool useConfiguredFade = true)
     {
-        if (_manualEmergencyStopping) { return; }
+        if (_manualEmergencyStopping || OutputDriverBusy) { return; }
         if (_diagnosticCancellation is not null)
         {
             StopForEmergency(invalidateConfiguration: false);
@@ -1959,35 +2034,43 @@ public sealed class MainForm : Form
 
     private void ToggleMasterMute()
     {
-        if (_manualEmergencyStopping) { return; }
+        if (_manualEmergencyStopping || OutputDriverBusy) { return; }
         if (_editingLocked || _projectOperationInProgress) { CanEditProject(); return; }
         _masterMute.Checked = !_masterMute.Checked;
         SetStatus(_masterMute.Checked ? "ミュートしました。" : "ミュートを解除しました。", false);
     }
 
-    private void EmergencyStopAll()
-    {
-        StopForEmergency(invalidateConfiguration: true);
-    }
+    private Task EmergencyStopAll() => StopForEmergencyAsync(invalidateConfiguration: true);
 
-    private void QueueEmergencyStop()
+    private void QueueEmergencyStop() => _ = EmergencyStopAll();
+
+    private void StopForEmergency(bool invalidateConfiguration) => _ = StopForEmergencyAsync(invalidateConfiguration);
+
+    private Task StopForEmergencyAsync(bool invalidateConfiguration, bool reportCompletion = true)
     {
-        if (_manualEmergencyStopping) { return; }
+        CancelSoundPreflight();
+        if (invalidateConfiguration) { Interlocked.Increment(ref _outputConfigurationVersion); }
+        _diagnosticCancellation?.Cancel();
+        if (_manualEmergencyStopping) { return _manualEmergencyStopTask; }
         _manualEmergencyStopping = true;
-        _manualEmergencyStopTask = RunEmergencyStopAsync();
+        return _manualEmergencyStopTask = RunEmergencyStopAsync(reportCompletion);
     }
 
-    private async Task RunEmergencyStopAsync()
+    private async Task RunEmergencyStopAsync(bool reportCompletion)
     {
         var requestedAt = Stopwatch.GetTimestamp();
-        PrepareEmergencyStop(invalidateConfiguration: true, readEngineState: false);
+        if (_logger.DetailedLoggingEnabled) { _logger.Debug("automatic triggers suspended: emergency stop"); }
+        _triggerEngine.Suspend();
+        var stopping = _audioEngine is AudioEngine engine ? engine.RequestEmergencyStopAsync() : Task.Run(_audioEngine.EmergencyStopAll);
+        _resumeTriggersButton.Visible = true;
         _resumeTriggersButton.Enabled = false;
+        InvalidatePendingPlayback(readEngineState: false);
         ApplyEditingLock();
         SetStatus("緊急停止中。音声出力を閉じています。", false);
 
         try
         {
-            await (_audioEngine is AudioEngine engine ? engine.RequestEmergencyStopAsync() : Task.Run(_audioEngine.EmergencyStopAll));
+            await stopping;
         }
         catch (Exception exception)
         {
@@ -2000,10 +2083,20 @@ public sealed class MainForm : Form
             _manualEmergencyStopping = false;
             if (!IsDisposed && !Disposing)
             {
+                if (_audioEngine is AudioEngine { IsOutputFaulted: true })
+                {
+                    _outputUnavailable = true;
+                    _outputNeedsReselection = true;
+                    _deviceLabel.Text = "出力: 要再選択";
+                }
                 _resumeTriggersButton.Enabled = _diagnosticCancellation is null;
                 ApplyEditingLock();
-                foreach (var (id, card) in _soundCards) { card.UpdateState(_audioEngine.GetState(id)); }
-                ShowEmergencyStopResult();
+                foreach (var (id, card) in _soundCards)
+                {
+                    card.UpdateState(_projectManager.Current.MissingSoundIds.Contains(id)
+                        ? PlaybackState.Missing : PlaybackState.Stopped);
+                }
+                if (reportCompletion) { ShowEmergencyStopResult(); }
             }
             if (_logger.DetailedLoggingEnabled)
             {
@@ -2013,39 +2106,8 @@ public sealed class MainForm : Form
         }
     }
 
-    private void PrepareEmergencyStop(bool invalidateConfiguration, bool readEngineState)
-    {
-        CancelSoundPreflight();
-        if (invalidateConfiguration) { _outputConfigurationVersion++; }
-        _diagnosticCancellation?.Cancel();
-        if (_logger.DetailedLoggingEnabled) { _logger.Debug("automatic triggers suspended: emergency stop"); }
-        _triggerEngine.Suspend();
-        _resumeTriggersButton.Visible = true;
-        InvalidatePendingPlayback(readEngineState);
-    }
-
-    private void StopForEmergency(bool invalidateConfiguration)
-    {
-        PrepareEmergencyStop(invalidateConfiguration, readEngineState: !_manualEmergencyStopping);
-        if (_manualEmergencyStopping) { return; }
-        // Keep held-key state so an auto-repeat does not count as a new press after the stop.
-        try { _audioEngine.EmergencyStopAll(); }
-        catch (Exception exception)
-        {
-            _outputUnavailable = true;
-            _outputNeedsReselection = true;
-            _logger.Error("緊急停止中に音声出力を終了できませんでした。", exception);
-        }
-        ShowEmergencyStopResult();
-    }
-
     private void ShowEmergencyStopResult()
     {
-        if (_audioEngine is AudioEngine { IsOutputFaulted: true })
-        {
-            _outputUnavailable = true;
-            _outputNeedsReselection = true;
-        }
         if (_outputUnavailable)
         {
             _deviceLabel.Text = "出力: エラー（設定で選び直す）";
@@ -2118,7 +2180,7 @@ public sealed class MainForm : Form
     {
         foreach (var soundId in soundIds)
         {
-            _ = PlaySoundFromAsync(soundId, "shortcut", processedAt);
+            _ = PlaySoundFromAsync(soundId, "shortcut", processedAt, batch: true);
         }
     }
 
@@ -2140,19 +2202,19 @@ public sealed class MainForm : Form
         {
             if (IsDisposed || Disposing) { return; }
             _logger.Error("出力デバイスの一覧を確認できません。", exception);
-            if (_outputBinding is { } binding) { MarkOutputChanged(binding); }
+            if (_outputBinding is { } binding) { await MarkOutputChanged(binding); }
             snapshot = new AudioDeviceSnapshot([], null);
             ShowOutputReselection("出力一覧を取得できません。接続を確認して設定画面で更新してください。");
         }
         if (IsDisposed || Disposing || !ReferenceEquals(openingProject, _projectManager.Current) || !CanEditProject()) { return; }
-        if (_outputBinding is { } current && !current.Matches(snapshot)) { MarkOutputChanged(current); }
+        if (_outputBinding is { } current && !current.Matches(snapshot)) { await MarkOutputChanged(current); }
         var legacyCandidate = _outputPreference.FindLegacyCandidate(openingProject.Settings.OutputDevice, snapshot);
         using var dialog = new SettingsDialog(openingProject.Settings, snapshot.Devices,
             _outputUnavailable || snapshot.Devices.Count == 0, _outputPreference.SelectionId, legacyCandidate);
         dialog.ConfigureOutputRefresh(snapshot, async () =>
         {
             var refreshed = await CaptureOutputSnapshotAsync("settings_refresh");
-            if (_outputBinding is { } active && !active.Matches(refreshed)) { MarkOutputChanged(active); }
+            if (_outputBinding is { } active && !active.Matches(refreshed)) { await MarkOutputChanged(active); }
             return refreshed;
         }, QueueEmergencyStop);
         dialog.SetProjectMetadata(_projectManager.Current.Project);
@@ -2170,19 +2232,22 @@ public sealed class MainForm : Form
             ? snapshot.Devices.FirstOrDefault(device => device.DeviceNumber == dialog.SelectedDeviceNumber)
             : null;
         var savedOutput = true;
+        var outputSelectionFailed = false;
         if (dialog.OutputSelectionExplicit)
         {
             var selectedBinding = selectedDevice is null ? null : AudioOutputBinding.Create(selectedDevice.SelectionId, snapshot);
             if (selectedBinding is null)
             {
-                SetStatus("選択した出力先を識別できません。接続を確認して設定を開き直してください。", true);
-                return;
+                outputSelectionFailed = true;
             }
-            var result = await ConfirmOutputSelectionAsync(selectedBinding,
-                legacyCandidate?.Device.SelectionId == selectedBinding.ConfiguredId);
-            if (result is null || IsDisposed || Disposing || !ReferenceEquals(openingProject, _projectManager.Current)
-                || !CanEditProject()) { return; }
-            savedOutput = result.Value;
+            else
+            {
+                var result = await ConfirmOutputSelectionAsync(selectedBinding,
+                    legacyCandidate?.Device.SelectionId == selectedBinding.ConfiguredId);
+                if (IsDisposed || Disposing || !ReferenceEquals(openingProject, _projectManager.Current) || !CanEditProject()) { return; }
+                outputSelectionFailed = result is null;
+                savedOutput = result.GetValueOrDefault(true);
+            }
         }
         var project = _projectManager.Current.Project;
         var (projectName, themeColor) = dialog.GetEditedProjectMetadata(project);
@@ -2214,8 +2279,9 @@ public sealed class MainForm : Form
         }
 
         ApplyProjectSettingsCore(allowOutputRebind: false);
-        ResizeSoundCards();
-        if (!savedOutput) { SetStatus("出力先を保存できませんでした。この起動中のみ有効です。", true); }
+        await ResizeSoundCards();
+        if (outputSelectionFailed) { SetStatus("出力先を確定できません。接続を確認して選び直してください。", true); }
+        else if (!savedOutput) { SetStatus("出力先を保存できませんでした。この起動中のみ有効です。", true); }
         else if (!_outputUnavailable) { SetStatus(changed || selectedDevice is not null ? "設定を更新" : "変更なし", false); }
     }
 
@@ -2408,7 +2474,8 @@ public sealed class MainForm : Form
 
     private async Task RunDiagnosticAsync(AudioEngine engine, AudioOutputBinding binding)
     {
-        StopForEmergency(invalidateConfiguration: false);
+        await StopForEmergencyAsync(invalidateConfiguration: false);
+        if (IsDisposed || Disposing || _outputUnavailable || !ReferenceEquals(binding, _outputBinding)) { return; }
         using var cancellation = new CancellationTokenSource();
         _diagnosticCancellation = cancellation;
         _cancelDiagnosticButton.Visible = true;
@@ -2419,7 +2486,7 @@ public sealed class MainForm : Form
 
         try
         {
-            var result = await AudioSelfTest.RunAsync(engine, async token =>
+            var result = await Task.Run(() => AudioSelfTest.RunAsync(engine, async token =>
             {
                 try
                 {
@@ -2433,9 +2500,9 @@ public sealed class MainForm : Form
 
                 outputLost = true;
                 cancellation.Cancel();
-                engine.EmergencyStopAll();
+                await engine.RequestEmergencyStopAsync();
                 token.ThrowIfCancellationRequested();
-            }, _logger, cancellation.Token);
+            }, _logger, cancellation.Token));
             var reportPath = AudioSelfTest.SaveReport(result, _logDirectory);
             SetStatus(result.Success ? "動作診断に合格しました。イベント休止中" : "動作診断で問題を検出しました。イベント休止中",
                 !result.Success, $"{result.ToReport()}レポート: {reportPath}");
@@ -2445,6 +2512,7 @@ public sealed class MainForm : Form
             if (outputLost && !IsDisposed && !Disposing)
             {
                 _outputUnavailable = true;
+                _outputNeedsReselection = true;
                 _deviceLabel.Text = "出力: エラー（設定で選び直す）";
                 _logger.Warning("出力先を確認できなかったため動作診断を中止しました。");
                 SetStatus("出力先を確認できなかったため診断を中止しました。設定で選び直してください。", true);
@@ -2463,7 +2531,7 @@ public sealed class MainForm : Form
             if (!IsDisposed && !Disposing)
             {
                 _cancelDiagnosticButton.Visible = false;
-                _resumeTriggersButton.Enabled = true;
+                _resumeTriggersButton.Enabled = !_manualEmergencyStopping;
                 ApplyEditingLock();
             }
         }
@@ -2499,7 +2567,7 @@ public sealed class MainForm : Form
 
         if (allowOutputRebind)
         {
-            _outputConfigurationTask = ConfigureOutputAsync(settings, ++_outputConfigurationVersion);
+            _outputConfigurationTask = ConfigureOutputAsync(settings, Interlocked.Increment(ref _outputConfigurationVersion));
         }
         else if (!_outputUnavailable && !_systemSuspended
             && _audioEngine.SilentLoopEnabled != (settings.SilentLoop && !_triggerEngine.IsSuspended))
@@ -2521,7 +2589,6 @@ public sealed class MainForm : Form
         }
         catch (Exception exception)
         {
-            settings.BackgroundInput = false;
             try
             {
                 _globalHook.Disable();
@@ -2591,7 +2658,7 @@ public sealed class MainForm : Form
     private void StopForClockDiscontinuity(bool verifyOutput, bool uiStalled = false)
     {
         _previousClockTick = null;
-        StopForEmergency(invalidateConfiguration: true);
+        _ = StopForEmergencyAsync(invalidateConfiguration: true, reportCompletion: false);
         SetStatus(uiStalled ? "画面の処理が長時間止まったため、再生と自動イベントを停止しました。"
             : "スリープまたは時計の変更を検出しました。イベント休止中", false,
             "出力先を確認し、「イベント再開」を押してください。経過したイベントは実行されません。");
@@ -2602,6 +2669,7 @@ public sealed class MainForm : Form
     {
         // A snapshot started before suspend cannot authorize playback after resume.
         var pendingCheck = _deviceCheckTask;
+        await _manualEmergencyStopTask;
         await pendingCheck;
         if (!IsDisposed && !Disposing && !_systemSuspended && version == _outputConfigurationVersion)
         {
@@ -2633,7 +2701,8 @@ public sealed class MainForm : Form
     {
         await CheckSelectedDeviceAvailability(force: true);
         if (IsDisposed || Disposing || _outputUnavailable || _systemSuspended || version != _outputConfigurationVersion) { return; }
-        try { _audioEngine.SilentLoopEnabled = settings.SilentLoop && !_triggerEngine.IsSuspended; }
+        var enabled = settings.SilentLoop && !_triggerEngine.IsSuspended;
+        try { await RunOutputDriverAsync(() => _audioEngine.SilentLoopEnabled = enabled, version); }
         catch (Exception exception)
         {
             OnOutputDeviceFallback(this, new OutputDeviceFallbackEventArgs(_audioEngine.OutputDeviceNumber, false, exception));
@@ -2648,7 +2717,7 @@ public sealed class MainForm : Form
         SetProjectOperationBusy(true);
         try
         {
-            var version = ++_outputConfigurationVersion;
+            var version = Interlocked.Increment(ref _outputConfigurationVersion);
             var configuring = ConfigureOutputAsync(_projectManager.Current.Settings, version, selection);
             _outputConfigurationTask = configuring;
             if (!await configuring || IsDisposed || Disposing || _systemSuspended || version != _outputConfigurationVersion) { return null; }
@@ -2697,11 +2766,17 @@ public sealed class MainForm : Form
                 {
                     throw new InvalidOperationException("出力先の切断または変更を検出しました。");
                 }
-                StopForEmergency(invalidateConfiguration: false);
+                await StopForEmergencyAsync(invalidateConfiguration: false);
             }
-            if (_triggerEngine.IsSuspended || !settings.SilentLoop) { _audioEngine.SilentLoopEnabled = false; }
-            _audioEngine.SelectOutputDevice(binding.Device.DeviceNumber);
-            _audioEngine.SilentLoopEnabled = settings.SilentLoop && !_triggerEngine.IsSuspended;
+            if (IsDisposed || Disposing || _manualEmergencyStopping || _systemSuspended || version != _outputConfigurationVersion) { return false; }
+            var silentLoop = settings.SilentLoop && !_triggerEngine.IsSuspended;
+            await RunOutputDriverAsync(() =>
+            {
+                if (!silentLoop) { _audioEngine.SilentLoopEnabled = false; }
+                _audioEngine.SelectOutputDevice(binding.Device.DeviceNumber);
+                if (version == Volatile.Read(ref _outputConfigurationVersion)) { _audioEngine.SilentLoopEnabled = silentLoop; }
+            }, version);
+            if (IsDisposed || Disposing || _manualEmergencyStopping || _systemSuspended || version != _outputConfigurationVersion) { return false; }
             if (_logger.DetailedLoggingEnabled)
             {
                 _logger.Debug($"output_bound source={(expectedBinding is null ? "local" : "confirmed")} current={binding.Device.SelectionId} number={binding.Device.DeviceNumber}");
@@ -2719,7 +2794,8 @@ public sealed class MainForm : Form
             if (IsDisposed || Disposing || version != _outputConfigurationVersion) { return false; }
             _outputUnavailable = true;
             _outputNeedsReselection = true;
-            EmergencyStopAll();
+            await StopForEmergencyAsync(invalidateConfiguration: true, reportCompletion: false);
+            if (IsDisposed || Disposing) { return false; }
             _logger.Error("出力デバイスを使用できません。", exception);
             if (_logger.DetailedLoggingEnabled)
             {
@@ -2728,6 +2804,21 @@ public sealed class MainForm : Form
             ShowOutputReselection(exception.Message);
             return false;
         }
+    }
+
+    private async Task RunOutputDriverAsync(Action operation, long version)
+    {
+        var pending = _outputDriverTask;
+        try { await pending; }
+        catch { /* The initiating operation reports its own error. */ }
+        if (IsDisposed || Disposing || _manualEmergencyStopping || _systemSuspended || version != _outputConfigurationVersion) { return; }
+        _outputDriverTask = Task.Run(() =>
+        {
+            if (version == Volatile.Read(ref _outputConfigurationVersion)) { operation(); }
+        });
+        ApplyEditingLock();
+        try { await _outputDriverTask; }
+        finally { if (!IsDisposed && !Disposing) { ApplyEditingLock(); } }
     }
 
     private Task CheckSelectedDeviceAvailability(bool force = false)
@@ -2782,21 +2873,22 @@ public sealed class MainForm : Form
         {
             if (_logger.DetailedLoggingEnabled) { _logger.Debug($"output_refused source=availability reason={exception.GetType().Name}"); }
         }
-        MarkOutputChanged(binding);
+        await MarkOutputChanged(binding);
     }
 
-    private void MarkOutputChanged(AudioOutputBinding binding)
+    private Task MarkOutputChanged(AudioOutputBinding binding)
     {
-        if (IsDisposed || Disposing || !ReferenceEquals(binding, _outputBinding) || _outputUnavailable) { return; }
+        if (IsDisposed || Disposing || !ReferenceEquals(binding, _outputBinding) || _outputUnavailable) { return Task.CompletedTask; }
         _outputUnavailable = true;
         _outputNeedsReselection = true;
-        EmergencyStopAll();
+        var stopped = StopForEmergencyAsync(invalidateConfiguration: true, reportCompletion: false);
         _logger.Warning("出力デバイスまたはWindows既定出力の変更を検出し、安全停止しました。");
         if (_logger.DetailedLoggingEnabled)
         {
             _logger.Debug($"output_refused source=availability reason=binding_unavailable previous={binding.Device.SelectionId}");
         }
         ShowOutputReselection("出力先の切断または変更を検出しました。");
+        return stopped;
     }
 
     private void ShowOutputReselection(string detail)
@@ -2830,6 +2922,13 @@ public sealed class MainForm : Form
         if (!eventArgs.IsCurrent || _triggerEngine.IsSuspended || (_projectOperationInProgress && !_savingProject)) { return; }
         var trigger = eventArgs.Trigger;
         if (trigger.TargetGroupOnHold) { return; }
+        var project = _projectManager.Current;
+        if (trigger.Action == TriggerAction.Play && trigger.TriggerType is TriggerType.SoundEnded or TriggerType.SoundElapsed
+            && new TriggerEnableRules(project.Sounds).PlaybackCycleProblem(trigger, project.Triggers) is { } problem)
+        {
+            SetStatus($"イベント「{trigger.Memo}」を停止しました（{problem}）。", true);
+            return;
+        }
         var targetIds = (string.IsNullOrWhiteSpace(trigger.TargetGroup)
             ? [trigger.TargetSoundId]
             : _projectManager.Current.Sounds
@@ -2877,7 +2976,7 @@ public sealed class MainForm : Form
     {
         var generation = Interlocked.Read(ref _playbackGeneration);
         SetStatus($"イベント「{cue}」: 再生要求 {targets.Length}件", false);
-        var results = await Task.WhenAll(targets.Select(id => PlaySoundFromAsync(id, "trigger", processedAt)));
+        var results = await Task.WhenAll(targets.Select(id => PlaySoundFromAsync(id, "trigger", processedAt, batch: targets.Length > 1)));
         if (IsDisposed || Disposing || generation != Interlocked.Read(ref _playbackGeneration)) { return; }
         var started = results.Count(result => result == PlaybackStartResult.Started);
         var failed = results.Count(result => result is PlaybackStartResult.Failed or PlaybackStartResult.Missing);
@@ -2913,7 +3012,7 @@ public sealed class MainForm : Form
 
     private void UpdateSoundStateDisplay(SoundStateChangedEventArgs eventArgs)
     {
-        if (!_manualEmergencyStopping && !_pendingPlayback.ContainsKey(eventArgs.SoundId) && _soundCards.TryGetValue(eventArgs.SoundId, out var card))
+        if (!_manualEmergencyStopping && !OutputDriverBusy && !_pendingPlayback.ContainsKey(eventArgs.SoundId) && _soundCards.TryGetValue(eventArgs.SoundId, out var card))
         {
             card.UpdateState(_audioEngine.GetState(eventArgs.SoundId));
         }
@@ -2955,7 +3054,7 @@ public sealed class MainForm : Form
         // Even a legacy/recovered notification must never authorize automatic rerouting.
         _outputUnavailable = true;
         _outputNeedsReselection = true;
-        EmergencyStopAll();
+        _ = StopForEmergencyAsync(invalidateConfiguration: true, reportCompletion: false);
         ShowOutputReselection("音声出力デバイス異常を検出しました。接続とWindowsの設定を確認してください。");
     }
 
@@ -3094,7 +3193,13 @@ public sealed class MainForm : Form
             return;
         }
 
-        if (_diagnosticCancellation is not null) { StopForEmergency(invalidateConfiguration: false); }
+        if (OutputDriverBusy || _diagnosticCancellation is { IsCancellationRequested: false })
+        {
+            eventArgs.Cancel = true;
+            await StopForEmergencyAsync(invalidateConfiguration: true);
+            if (!IsDisposed && !Disposing) { BeginInvoke(Close); }
+            return;
+        }
         _ = _masterVolumeValue.Value;
         if (_closingAfterSave || !_projectManager.IsDirty)
         {
@@ -3188,6 +3293,15 @@ public sealed class MainForm : Form
         var generation = eventArgs.Generation ?? Interlocked.Read(ref _playbackGeneration);
         TryBeginInvoke(() =>
         {
+            if (eventArgs.InputEpoch is { } epoch)
+            {
+                if (!_globalHook.IsEnabled || epoch != _globalHook.InputEpoch) { return; }
+                if (_backgroundInputEpoch != epoch)
+                {
+                    _backgroundShortcutDispatcher.Reset();
+                    _backgroundInputEpoch = epoch;
+                }
+            }
             if (_projectManager.Current.Settings.BackgroundInput
                 && (!eventArgs.IsDown || generation == Interlocked.Read(ref _playbackGeneration)))
             {
@@ -3265,7 +3379,7 @@ public sealed class MainForm : Form
         return control switch
         {
             TextBoxBase textBox => !textBox.ReadOnly,
-            NumericUpDown or ComboBox => true,
+            NumericUpDown or ComboBox or LinkLabel => true,
             _ => false
         };
     }
@@ -3400,7 +3514,13 @@ public sealed class MainForm : Form
         }
 
         header.BackColor = themeColor;
-        var foreground = themeColor.GetBrightness() > 0.62f ? Color.Black : Color.White;
+        static double Linear(byte channel)
+        {
+            var value = channel / 255d;
+            return value <= 0.04045 ? value / 12.92 : Math.Pow((value + 0.055) / 1.055, 2.4);
+        }
+        var luminance = 0.2126 * Linear(themeColor.R) + 0.7152 * Linear(themeColor.G) + 0.0722 * Linear(themeColor.B);
+        var foreground = (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05) ? Color.Black : Color.White;
         var descendants = Descendants(header).ToArray();
         foreach (var container in descendants.Where(control =>
                      control is Panel or TableLayoutPanel or FlowLayoutPanel))
@@ -3416,6 +3536,7 @@ public sealed class MainForm : Form
         foreach (var label in descendants.OfType<Label>())
         {
             label.ForeColor = foreground;
+            if (label is LinkLabel link) { link.LinkColor = link.ActiveLinkColor = link.VisitedLinkColor = foreground; }
         }
 
         _masterMute.ForeColor = _masterMute.Checked ? Color.White : foreground;

@@ -19,7 +19,7 @@ public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
     private static readonly bool[] ResizeMeasurementOrder = [true, false, false, true, true, false];
     private static readonly bool[] LargeResizeMeasurementOrder = [true, false];
     private static readonly AudioDeviceSnapshot Initial = new(
-        [AudioDeviceInfo.Default, new AudioDeviceInfo(0, "Console", "console"), new AudioDeviceInfo(1, "Speakers", "speakers")], new(0, "console-endpoint"));
+        [AudioDeviceInfo.Default, new AudioDeviceInfo(0, "Console", "console") { EndpointId = "console-endpoint" }, new AudioDeviceInfo(1, "Speakers", "speakers") { EndpointId = "speakers-endpoint" }], new(0, "console-endpoint"));
 
     [Theory]
     [InlineData(false)]
@@ -81,8 +81,10 @@ public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
         restored.CloseWithoutSavePromptForSmokeTest();
     });
 
-    [Fact]
-    public void EmergencyShortcut_LeavesUiResponsiveWhileOutputStopWaits() => WinFormsTest.Run(() =>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SafetyStop_LeavesUiResponsiveWhileOutputStopWaits(bool automatic) => WinFormsTest.Run(() =>
     {
         using var directory = new TestDirectory();
         using var manager = new ProjectManager(new ProjectSerializer());
@@ -98,11 +100,18 @@ public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
         Assert.Equal(PlaybackStartResult.Started, play.GetAwaiter().GetResult());
         Assert.Contains(sound.Id, engine.GetActiveSoundIds());
 
-        var handled = (bool)Method("HandleWindowShortcut").Invoke(form, [Keys.Control | Keys.Shift | Keys.R, true, false])!;
+        if (automatic)
+        {
+            var binding = Assert.IsType<AudioOutputBinding>(Field("_outputBinding").GetValue(form));
+            Method("MarkOutputChanged").Invoke(form, [binding]);
+        }
+        else
+        {
+            Assert.True((bool)Method("HandleWindowShortcut").Invoke(form, [Keys.Control | Keys.Shift | Keys.R, true, false])!);
+        }
         var task = (Task)Field("_manualEmergencyStopTask").GetValue(form)!;
         try
         {
-            Assert.True(handled);
             Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
             Assert.False(task.IsCompleted);
             Assert.True(trigger.IsSuspended);
@@ -213,7 +222,7 @@ public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
         var logger = new Logger();
         var pcA = new OutputDevicePreferences(Path.Combine(directory.Path, "A", "Audio"));
         var pcB = new OutputDevicePreferences(Path.Combine(directory.Path, "B", "Audio"));
-        var outputB = new AudioDeviceInfo(3, "Stage", "stage");
+        var outputB = new AudioDeviceInfo(3, "Stage", "stage") { EndpointId = "stage-endpoint" };
         var snapshotB = new AudioDeviceSnapshot([AudioDeviceInfo.Default, outputB], new(3, "stage-endpoint"));
 
         await OpenOnPc(pcA, Initial, "console", expectedDevice: 0, firstVisit: true);
@@ -428,6 +437,7 @@ public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
         finally { release.Set(); }
         Pump((Task)Field("_outputConfigurationTask").GetValue(form)!);
         Assert.Equal(0, outputs);
+        Pump((Task)Field("_manualEmergencyStopTask").GetValue(form)!);
         form.CloseWithoutSavePromptForSmokeTest();
     });
 
@@ -487,10 +497,65 @@ public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         engine.PlaybackStarted += (_, args) => { if (args.SoundId == second.Id) { started.TrySetResult(); } };
         Method("ExecuteShortcuts").Invoke(form, [new[] { new ShortcutCommand(ShortcutCommandType.PlayExclusive, second.Id) }]);
-        Assert.Equal(pondex.Audio.PlaybackState.Stopped, engine.GetState(first.Id));
         Pump(started.Task);
+        Assert.Equal(pondex.Audio.PlaybackState.Stopped, engine.GetState(first.Id));
         Assert.Equal(second.Id, Assert.Single(engine.GetActiveSoundIds()));
         form.CloseWithoutSavePromptForSmokeTest();
+    });
+
+    [Fact]
+    public void EmergencyDuringDriverInitializationStaysResponsiveAndCancelsSelection() => WinFormsTest.RunAsync(async () =>
+    {
+        using var directory = new TestDirectory();
+        using var manager = new ProjectManager(new ProjectSerializer());
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var trigger = new TriggerEngine();
+        var logger = new Logger();
+        var store = new OutputDevicePreferences(directory.Path);
+        using var engine = new AudioEngine(logger, (_, _) =>
+        {
+            entered.TrySetResult();
+            if (!release.Wait(TimeSpan.FromSeconds(8))) { throw new TimeoutException(); }
+            return new Output();
+        });
+        using var form = new MainForm(manager, engine, new AudioDeviceManager(() => Initial), trigger,
+            logger, directory.Path, null, null, store);
+        form.Show();
+        var confirmation = form.ConfirmOutputSelectionAsync(AudioOutputBinding.Create("console", Initial)!);
+        Task? stop = null;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            stop = (Task)Method("EmergencyStopAll").Invoke(form, null)!;
+            Assert.False(stop.IsCompleted);
+            Assert.True(trigger.IsSuspended);
+        }
+        finally { release.Set(); }
+        await stop!;
+        Assert.Null(await confirmation);
+        Assert.False(store.Load(logger).FileExists);
+        Assert.Empty(engine.GetActiveSoundIds());
+        form.CloseWithoutSavePromptForSmokeTest();
+    });
+
+    [Fact]
+    public void SettingsCanConfirmProjectEditsWhileOutputIsUnselected() => WinFormsTest.RunAsync(async () =>
+    {
+        using var dialog = new SettingsDialog(new ProjectSettings(), [], requireOutputSelection: true, null, null);
+        var project = new ProjectMetadata { Name = "旧名\0保存値" };
+        dialog.SetProjectMetadata(project);
+        var shown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        dialog.Shown += (_, _) => shown.SetResult();
+        dialog.Show();
+        await shown.Task;
+        Assert.Equal(project.Name, dialog.GetEditedProjectMetadata(project).Name);
+        Assert.False(((Button)dialog.AcceptButton!).Enabled);
+        Descendants(dialog).OfType<TextBox>().First().Text = "新しい名前";
+        Assert.True(((Button)dialog.AcceptButton!).Enabled);
+        Assert.False(dialog.OutputSelectionExplicit);
+        Assert.Equal("新しい名前", dialog.GetEditedProjectMetadata(project).Name);
+        dialog.Close();
     });
 
     [Fact]
@@ -568,6 +633,7 @@ public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
         }
         finally { release.Set(); }
         Pump(firstPlay);
+        Pump((Task)Field("_manualEmergencyStopTask").GetValue(form)!);
         if (exclusiveSwitch)
         {
             Pump(startedSecond.Task);
@@ -588,13 +654,15 @@ public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
         using var manager = new ProjectManager(new ProjectSerializer());
         manager.Current.Sounds.AddRange(Enumerable.Range(0, count).Select(i => new SoundDefinition { Name = $"Sound {i}" }));
         using var engine = new AudioEngine(new Logger(), (_, _) => new Output());
-        using var form = CreateForm(manager, engine, new TriggerEngine(), () => Initial, directory.Path);
+        var trigger = new TriggerEngine();
+        using var form = CreateForm(manager, engine, trigger, () => Initial, directory.Path);
         WinFormsTest.Note($"card measurement: show {count} cards");
         Initialize(form);
         var list = Descendants(form).OfType<ThemedFlowLayoutPanel>().Single();
         var layouts = 0;
         list.Layout += (_, _) => layouts++;
         form.Width += 100;
+        Pump((Task)Field("_soundCardResizeTask").GetValue(form)!);
         Assert.InRange(layouts, 0, 12);
         var cards = list.Controls.OfType<SoundCard>().ToArray();
         var card = cards[0];
@@ -630,7 +698,7 @@ public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
             started = Stopwatch.GetTimestamp();
             allocated = GC.GetAllocatedBytesForCurrentThread();
             if (before) { foreach (var item in cards) { item.Width = targetWidth; } }
-            else { Method("ResizeSoundCards").Invoke(form, null); }
+            else { Pump((Task)Method("ResizeSoundCards").Invoke(form, null)!); }
             (before ? baseline : batched).Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             if (!before) { resizeBytes.Add(GC.GetAllocatedBytesForCurrentThread() - allocated); }
         }
@@ -667,6 +735,27 @@ public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
             header_height = header.Height,
             fully_visible_rows = visibleRows
         }));
+        if (count == ProjectLimits.MaxSounds)
+        {
+            WinFormsTest.Note("card measurement: change columns with the safety clock and playback active");
+            var clock = (System.Windows.Forms.Timer)Field("_clockTimer").GetValue(form)!;
+            var audio = manager.Current.Sounds[0];
+            var path = CreateWave(directory);
+            Pump(engine.PlayAsync(audio, path));
+            Assert.Contains(audio.Id, engine.GetActiveSoundIds());
+            Field("_previousClockTick").SetValue(form, null);
+            clock.Start();
+            Method("UpdateClockAndTriggers").Invoke(form, null);
+            manager.Current.Settings.SoundListColumns = 2;
+            var resize = (Task)Method("ResizeSoundCards").Invoke(form, null)!;
+            Pump(resize);
+            Method("UpdateClockAndTriggers").Invoke(form, null);
+            Assert.False(trigger.IsSuspended);
+            Assert.Contains(audio.Id, engine.GetActiveSoundIds());
+            Assert.True(cards[0].Width < targetWidth);
+            Assert.All(cards, item => Assert.Equal(cards[0].Width, item.Width));
+            clock.Stop();
+        }
         form.CloseWithoutSavePromptForSmokeTest();
     }, timeout: TimeSpan.FromMinutes(2));
 

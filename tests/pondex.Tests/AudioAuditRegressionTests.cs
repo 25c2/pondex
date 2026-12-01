@@ -10,6 +10,23 @@ namespace pondex.Tests;
 
 public sealed class AudioAuditRegressionTests
 {
+    [Fact]
+    public void AiffWithSoundDataOffsetExposesOnlyAudioFrames()
+    {
+        using var directory = new TestDirectory();
+        var path = directory.GetPath("offset.aiff");
+        File.WriteAllBytes(path, Convert.FromHexString(
+            "464F524D0000003641494646" +
+            "434F4D4D000000120001000000020010400EAC44000000000000" +
+            "53534E440000001000000004000000000000000000010002"));
+        using var decoder = AudioDecoderFactory.Open(path);
+        Assert.Equal(4, decoder.Length);
+        var samples = new byte[16];
+        Assert.Equal(4, decoder.Read(samples, 0, samples.Length));
+        Assert.Equal(new byte[] { 1, 0, 2, 0 }, samples[..4]);
+        Assert.Equal(0, decoder.Read(samples, 0, samples.Length));
+    }
+
     [Theory]
     [InlineData(0xFFFFFF00U, 0xFFFFFF80U, false)]
     [InlineData(0xFFFFFF80U, 0xFFFFFF80U, true)]

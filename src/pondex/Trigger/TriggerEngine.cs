@@ -108,10 +108,12 @@ public sealed class TriggerEngine
 
     public event EventHandler<TriggerFiredEventArgs>? TriggerFired;
 
-    public void SetTriggers(IReadOnlyList<TriggerDefinition> triggers, bool preserveRuntimeState = false)
+    public void SetTriggers(IReadOnlyList<TriggerDefinition> triggers, bool preserveRuntimeState = false,
+        TimeSpan? currentStopwatchElapsed = null)
     {
         lock (_sync)
         {
+            var previous = _triggers;
             _originals = triggers.Where(trigger => !trigger.TargetGroupOnHold)
                 .ToDictionary(Snapshot, trigger => trigger);
             _triggers = _originals.Keys.ToArray();
@@ -135,6 +137,34 @@ public sealed class TriggerEngine
                 .ToHashSet();
             _latchedTriggers.RemoveWhere(triggerId => !triggerIds.Contains(triggerId));
             foreach (var clock in _soundStarted.Values) { clock.Fired.RemoveWhere(id => !triggerIds.Contains(id)); }
+            var before = previous.GroupBy(trigger => trigger.Id).ToDictionary(group => group.Key, group => group.First());
+            var timestamp = _timeProvider.GetTimestamp();
+            foreach (var trigger in _triggers.Where(trigger => trigger.Enabled))
+            {
+                if (!before.TryGetValue(trigger.Id, out var old)
+                    || (old.TriggerType == trigger.TriggerType && old.Parameters.Elapsed == trigger.Parameters.Elapsed
+                        && old.Parameters.SourceSoundId == trigger.Parameters.SourceSoundId)) { continue; }
+
+                _latchedTriggers.Remove(trigger.Id);
+                foreach (var clock in _soundStarted.Values) { clock.Fired.Remove(trigger.Id); }
+                foreach (var clocks in _finishedClocks.Values)
+                {
+                    // Completions accumulated before the edit use the original condition.
+                    foreach (var clock in clocks) { clock.Fired.Add(trigger.Id); }
+                }
+                if (trigger.Parameters.Elapsed is not { } elapsed) { continue; }
+                if (trigger.TriggerType == TriggerType.StopwatchElapsed && _stopwatchHasStarted
+                    && elapsed <= (currentStopwatchElapsed ?? _lastStopwatchElapsed))
+                {
+                    _latchedTriggers.Add(trigger.Id);
+                }
+                if (trigger.TriggerType == TriggerType.SoundElapsed && trigger.Parameters.SourceSoundId is { } source
+                    && _soundStarted.TryGetValue(source, out var active)
+                    && elapsed <= active.Elapsed + (active.Paused ? TimeSpan.Zero : _timeProvider.GetElapsedTime(active.Started, timestamp)))
+                {
+                    active.Fired.Add(trigger.Id);
+                }
+            }
             foreach (var removed in _lastClockFire.Keys.Where(id => !_triggers.Any(trigger => trigger.Id == id)).ToArray())
             {
                 _lastClockFire.Remove(removed);

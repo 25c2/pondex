@@ -116,11 +116,13 @@ public sealed class ProjectManager : IDisposable
                     return false;
                 }
 
-                _protectedSourcePath = candidate.IsPonDashiImport || candidate.LoadWarnings.Count > 0 ? fullPath : null;
+                var backup = path.EndsWith(".pondex.bak", StringComparison.OrdinalIgnoreCase)
+                    || fullPath.EndsWith(".pondex.bak", StringComparison.OrdinalIgnoreCase);
+                _protectedSourcePath = candidate.IsPonDashiImport || candidate.LoadWarnings.Count > 0 || backup ? fullPath : null;
                 _current = candidate;
                 Interlocked.Increment(ref _shortcutBindingsVersion);
                 _currentPath = fullPath;
-                _isDirty = candidate.IsPonDashiImport;
+                _isDirty = candidate.IsPonDashiImport || backup;
                 _stateVersion++;
             }
 

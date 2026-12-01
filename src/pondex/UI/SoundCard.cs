@@ -8,6 +8,7 @@ namespace pondex.UI;
 public sealed class SoundCard : UserControl
 {
     private const int DefaultCollapsedHeight = 144;
+    private static readonly SemaphoreSlim LoopProbeSlots = new(2);
     private const int VolumeRowHeight = 40;
     private readonly Label _stateLabel;
     private readonly Label _nameLabel;
@@ -48,8 +49,11 @@ public sealed class SoundCard : UserControl
     private bool _editingLocked;
     private readonly Func<string> _resolveSoundPath;
     private string _loopDisplayText = string.Empty;
+    private Label? _legacyLoopLabel;
+    private CancellationTokenSource? _loopProbe;
 
     internal bool DetailsCreated => _detailsCreated;
+    internal Task LoopDisplayTask { get; private set; } = Task.CompletedTask;
 
     public SoundCard(SoundDefinition sound, Func<string>? resolveSoundPath = null)
     {
@@ -373,7 +377,7 @@ public sealed class SoundCard : UserControl
                 DecimalPlaces = 2,
                 Increment = 0.10m,
                 Value = (decimal)Math.Clamp(
-                    GetLoopStartSecondsForDisplay(),
+                    Sound.Loop.StartSeconds,
                     0,
                     24 * 60 * 60),
                 Width = 92
@@ -493,6 +497,7 @@ public sealed class SoundCard : UserControl
             _loopDisplayText = _loopStart.Text;
             _detailsCreated = true;
             UiTheme.Apply(_detailsPanel, _darkMode);
+            StartLoopDisplayProbe();
         }
         finally
         {
@@ -573,6 +578,7 @@ public sealed class SoundCard : UserControl
         if (_detailsCreated)
         {
             _fileText.Text = path;
+            StartLoopDisplayProbe();
         }
     }
 
@@ -580,6 +586,7 @@ public sealed class SoundCard : UserControl
     {
         if (disposing)
         {
+            _loopProbe?.Cancel();
             _toolTip.Dispose();
         }
 
@@ -774,6 +781,7 @@ public sealed class SoundCard : UserControl
         {
             Sound.Loop.StartSeconds = (double)_loopStart.Value;
             Sound.Loop.StartSample = 0;
+            if (_legacyLoopLabel is not null) { _legacyLoopLabel.Visible = false; }
         }
         Sound.FadeIn.Enabled = _fadeInCheck.Checked;
         Sound.FadeIn.Value = (float)_fadeInValue.Value;
@@ -930,28 +938,67 @@ public sealed class SoundCard : UserControl
         UpdateDefinition();
     }
 
-    private double GetLoopStartSecondsForDisplay()
+    private void StartLoopDisplayProbe()
     {
-        if (Sound.Loop.StartSeconds > 0 || Sound.Loop.StartSample <= 0)
+        _loopProbe?.Cancel();
+        if (Sound.Loop.StartSeconds > 0 || Sound.Loop.StartSample <= 0) { return; }
+        if (_legacyLoopLabel is null)
         {
-            return Sound.Loop.StartSeconds;
+            _legacyLoopLabel = new Label { AutoSize = true };
+            _detailsContent.Controls.Add(_legacyLoopLabel);
+            UiTheme.Apply(_legacyLoopLabel, _darkMode);
         }
+        var samples = Sound.Loop.StartSample;
+        _legacyLoopLabel.Text = $"旧開始位置: {samples} sample（秒を確認中）";
+        _loopProbe = new CancellationTokenSource();
+        LoopDisplayTask = ReadLegacyLoopSecondsAsync(samples, _loopProbe);
+    }
+
+    private async Task ReadLegacyLoopSecondsAsync(long samples, CancellationTokenSource request)
+    {
         try
         {
-            using var decoder = AudioDecoderFactory.Open(_resolveSoundPath());
-            return Sound.Loop.StartSample / (double)decoder.WaveFormat.SampleRate;
+            var sampleRate = await ProbeSampleRateAsync(request.Token);
+            if (request.IsCancellationRequested || IsDisposed || Sound.Loop.StartSample != samples) { return; }
+            _legacyLoopLabel!.Text = $"旧開始位置: {samples} sample";
+            if (_loopStart.Text != _loopDisplayText || sampleRate <= 0) { return; }
+            _updatingPlaybackSettings = true;
+            try
+            {
+                _loopStart.Value = Math.Clamp((decimal)samples / sampleRate, _loopStart.Minimum, _loopStart.Maximum);
+                _loopDisplayText = _loopStart.Text;
+            }
+            finally { _updatingPlaybackSettings = false; }
         }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
-            or NotSupportedException or ArgumentException or FormatException or InvalidOperationException
+            or NotSupportedException or ArgumentException or FormatException or InvalidOperationException or InvalidDataException
             or System.Runtime.InteropServices.ExternalException)
         {
-            _detailsContent.Controls.Add(new Label
+            if (!request.IsCancellationRequested && !IsDisposed && Sound.Loop.StartSample == samples)
             {
-                Text = $"旧開始位置: {Sound.Loop.StartSample} sample（音源を参照できず秒換算不可。編集するまで元の値を保持）",
-                AutoSize = true
-            });
-            return 0;
+                _legacyLoopLabel!.Text = $"旧開始位置: {samples} sample（秒換算不可）";
+            }
         }
+        finally
+        {
+            if (ReferenceEquals(_loopProbe, request)) { _loopProbe = null; }
+            request.Dispose();
+        }
+    }
+
+    private async Task<int> ProbeSampleRateAsync(CancellationToken cancellationToken)
+    {
+        await LoopProbeSlots.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await Task.Run(() =>
+            {
+                using var decoder = AudioDecoderFactory.Open(_resolveSoundPath());
+                return decoder.WaveFormat.SampleRate;
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        finally { LoopProbeSlots.Release(); }
     }
 
     private string SummaryText()

@@ -95,6 +95,56 @@ public sealed class TriggerSafetyReviewTests
         from kind in Enum.GetValues<TriggerType>()
         select new object[] { operation, kind };
 
+    [Fact]
+    public void EnablePlaybackRejectsSelfAndGroupCycles()
+    {
+        var source = new SoundDefinition { Group = "A" };
+        var other = new SoundDefinition { Group = "B" };
+        var rules = new TriggerEnableRules([source, other]);
+        var first = new TriggerDefinition
+        {
+            TriggerType = TriggerType.SoundElapsed,
+            TargetSoundId = source.Id,
+            Parameters = new TriggerParameters { SourceSoundId = source.Id, Elapsed = TimeSpan.Zero }
+        };
+        Assert.NotNull(rules.GetProblem(first));
+        first.Parameters.Elapsed = TimeSpan.FromSeconds(5);
+        Assert.NotNull(rules.GetProblem(first));
+        first.TargetSoundId = other.Id;
+        var back = new TriggerDefinition
+        {
+            TriggerType = TriggerType.SoundEnded,
+            TargetGroup = "a",
+            Parameters = new TriggerParameters { SourceSoundId = other.Id }
+        };
+        Assert.Null(rules.GetProblem(first));
+        Assert.NotNull(rules.GetProblem(back, [first]));
+        back.Action = TriggerAction.Stop;
+        Assert.Null(rules.GetProblem(back, [first]));
+    }
+
+    [Fact]
+    public void EditingElapsedRearmsFutureTimeWithoutRearmingOperationOnlyChanges()
+    {
+        var engine = new TriggerEngine();
+        var trigger = new TriggerDefinition
+        {
+            TriggerType = TriggerType.StopwatchElapsed,
+            Parameters = new TriggerParameters { Elapsed = TimeSpan.FromSeconds(1) }
+        };
+        engine.SetTriggers([trigger]);
+        Assert.Single(engine.Tick(Noon.AddSeconds(1), TimeSpan.FromSeconds(1)));
+        trigger.Action = TriggerAction.Stop;
+        engine.SetTriggers([trigger], preserveRuntimeState: true);
+        Assert.Empty(engine.Tick(Noon.AddSeconds(2), TimeSpan.FromSeconds(2)));
+        trigger.Parameters.Elapsed = TimeSpan.FromSeconds(3);
+        engine.SetTriggers([trigger], preserveRuntimeState: true);
+        Assert.Single(engine.Tick(Noon.AddSeconds(3), TimeSpan.FromSeconds(3)));
+        trigger.Parameters.Elapsed = TimeSpan.FromSeconds(2);
+        engine.SetTriggers([trigger], preserveRuntimeState: true);
+        Assert.Empty(engine.Tick(Noon.AddSeconds(4), TimeSpan.FromSeconds(4)));
+    }
+
     [Theory]
     [MemberData(nameof(DispatchCases))]
     public async Task DispatchInvalidatedDuringCallback_DropsRemainingBatchAndMarksOldArgsStale(string operation, TriggerType kind)

@@ -191,6 +191,12 @@ internal static class AudioSelfTest
             failure.TrySetResult(eventArgs.Exception.Message);
         engine.PlaybackFailed += OnFailure;
 
+        var stopped = new TaskCompletionSource<PlaybackEndReason?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnEnded(object? sender, SoundPlaybackEventArgs eventArgs)
+        {
+            if (eventArgs.SoundId == sound.Id) { stopped.TrySetResult(eventArgs.EndReason); }
+        }
+        engine.PlaybackEnded += OnEnded;
         var previousFade = engine.FadeOutOnStopEnabled;
         try
         {
@@ -199,8 +205,8 @@ internal static class AudioSelfTest
             await Task.Delay(TimeSpan.FromMilliseconds(350), cancellationToken);
             engine.Stop(sound.Id);
             var fadingState = engine.GetState(sound.Id);
-            await Task.Delay(TimeSpan.FromMilliseconds(350), cancellationToken);
-            if (failure.Task.IsCompleted)
+            var finished = await Task.WhenAny(stopped.Task, failure.Task).WaitAsync(TimeSpan.FromSeconds(6), cancellationToken);
+            if (finished == failure.Task || failure.Task.IsCompleted)
             {
                 return new AudioSelfTestItem(name, false, await failure.Task);
             }
@@ -209,7 +215,7 @@ internal static class AudioSelfTest
             return new AudioSelfTestItem(
                 name,
                 fadingState == pondex.Audio.PlaybackState.Fading
-                    && finalState == pondex.Audio.PlaybackState.Stopped,
+                    && finalState == pondex.Audio.PlaybackState.Stopped && await stopped.Task == PlaybackEndReason.Stopped,
                 $"afterStop={fadingState}, afterFade={finalState}");
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
@@ -218,6 +224,7 @@ internal static class AudioSelfTest
         }
         finally
         {
+            engine.PlaybackEnded -= OnEnded;
             engine.FadeOutOnStopEnabled = previousFade;
             engine.PlaybackFailed -= OnFailure;
             engine.StopImmediately(sound.Id);
