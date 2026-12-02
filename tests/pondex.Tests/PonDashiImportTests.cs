@@ -293,11 +293,11 @@ public sealed class PonDashiImportTests
     {
         using var directory = new TestDirectory();
         var project = directory.GetPath("show");
-        var original = directory.GetPath("before/02 + step.wav");
-        var portable = directory.GetPath("moved/02 + step.wav");
+        var original = directory.GetPath(Path.Combine("before", "02 + step.wav"));
+        var portable = directory.GetPath(Path.Combine("moved", "02 + step.wav"));
         await File.WriteAllBytesAsync(original, [1]);
         await File.WriteAllBytesAsync(portable, [2]);
-        if (ambiguous) { await File.WriteAllBytesAsync(directory.GetPath("moved/02   step.wav"), [3]); }
+        if (ambiguous) { await File.WriteAllBytesAsync(directory.GetPath(Path.Combine("moved", "02   step.wav")), [3]); }
         await File.WriteAllTextAsync(project, $"""
             <ProjectSettings><masterVolume>500</masterVolume><element><SoundElement>
             <filePath>{SecurityElement.Escape(original)}</filePath><filePathRel>moved/02   step.wav</filePathRel><volume>30</volume>

@@ -1210,6 +1210,7 @@ public sealed class MainFormRegressionTests
         using var engine = CreateEngine();
         using var form = CreateForm(manager, engine, directory.Path);
         form.Show();
+        PumpUntil((Task)Field("_outputConfigurationTask").GetValue(form)!);
         var cards = Descendants(form).OfType<SoundCard>().ToArray();
         var open = typeof(SoundCard).GetMethod("ShowPlaybackSettings", BindingFlags.Instance | BindingFlags.NonPublic)!;
         foreach (var card in cards)
