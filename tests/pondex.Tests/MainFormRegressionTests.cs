@@ -242,7 +242,7 @@ public sealed class MainFormRegressionTests
         Assert.Equal(100, slider.Maximum);
         card.EnsureDetailsCreated();
         typeof(SoundCard).GetMethod("ShowPlaybackSettings", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(card, null);
-        var dialog = form.OwnedForms.OfType<PlaybackSettingsDialog>().Single();
+        var dialog = Assert.Single(Application.OpenForms.OfType<PlaybackSettingsDialog>());
         var permission = Descendants(dialog).OfType<CheckBox>().Single();
         Assert.False(permission.Checked);
         permission.Checked = true;
@@ -569,7 +569,7 @@ public sealed class MainFormRegressionTests
             Assert.Equal(0, masterTrack.Value);
 
             typeof(SoundCard).GetMethod("ShowPlaybackSettings", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(card, null);
-            Assert.Single(form.OwnedForms.OfType<PlaybackSettingsDialog>()).Close();
+            Assert.Single(Application.OpenForms.OfType<PlaybackSettingsDialog>()).Close();
             form.Size = form.MinimumSize;
             Method("ApplyProjectSettings").Invoke(form, null);
             Method("RebuildSoundCards").Invoke(form, null);
@@ -1296,22 +1296,145 @@ public sealed class MainFormRegressionTests
             open.Invoke(card, null);
         }
         Application.DoEvents();
-        Assert.Equal(2, form.OwnedForms.OfType<PlaybackSettingsDialog>().Count());
-        Assert.All(form.OwnedForms, dialog => Assert.False(dialog.Modal));
+        var dialogs = Application.OpenForms.OfType<PlaybackSettingsDialog>().ToArray();
+        Assert.Equal(2, dialogs.Length);
+        Assert.Empty(form.OwnedForms);
+        Assert.All(dialogs, dialog =>
+        {
+            Assert.False(dialog.Modal);
+            Assert.False(dialog.TopMost);
+            Assert.Null(dialog.Owner);
+            Assert.Equal(IntPtr.Zero, GetWindow(dialog.Handle, 4)); // GW_OWNER
+        });
         Assert.True(form.Enabled);
-        var dialogs = form.OwnedForms.OfType<PlaybackSettingsDialog>().ToArray();
+
         var first = Assert.Single(dialogs, dialog => dialog.Text.EndsWith("one", StringComparison.Ordinal));
+        var firstCard = Assert.Single(cards, card => card.Sound.Name == "one");
+        open.Invoke(firstCard, null);
+        Application.DoEvents();
+        Assert.True(IsWindowAbove(first, form));
+        form.Activate();
+        Application.DoEvents();
+        Assert.True(IsWindowAbove(form, first));
+        open.Invoke(firstCard, null);
+        Application.DoEvents();
+        Assert.True(IsWindowAbove(first, form));
+
         Assert.True(first.MinimizeBox);
         first.WindowState = FormWindowState.Minimized;
         Application.DoEvents();
         Assert.Equal(FormWindowState.Minimized, first.WindowState);
-        open.Invoke(Assert.Single(cards, card => card.Sound.Name == "one"), null);
+        open.Invoke(firstCard, null);
         Assert.Equal(FormWindowState.Normal, first.WindowState);
-        Assert.Equal(2, form.OwnedForms.OfType<PlaybackSettingsDialog>().Count());
-        foreach (var card in cards) { card.Dispose(); }
-        Assert.All(dialogs, dialog => Assert.True(dialog.IsDisposed));
+        Assert.Equal(dialogs, Application.OpenForms.OfType<PlaybackSettingsDialog>().ToArray());
+        firstCard.Dispose();
+        Assert.True(first.IsDisposed);
+        var remaining = Assert.Single(Application.OpenForms.OfType<PlaybackSettingsDialog>());
+        form.CloseWithoutSavePromptForSmokeTest();
+        Assert.True(remaining.IsDisposed);
+    });
+
+    [Fact]
+    public void PlaybackDialog_ClosesOnProjectReplacement() => WinFormsTest.RunAsync(async () =>
+    {
+        using var directory = new TestDirectory();
+        using var manager = new ProjectManager(new ProjectSerializer());
+        manager.Current.Sounds.Add(new SoundDefinition { Name = "cue" });
+        using var engine = CreateEngine();
+        using var form = CreateForm(manager, engine, directory.Path);
+        form.Show();
+        await (Task)Field("_outputConfigurationTask").GetValue(form)!;
+
+        var card = Assert.Single(Descendants(form).OfType<SoundCard>());
+        card.EnsureDetailsCreated();
+        typeof(SoundCard).GetMethod("ShowPlaybackSettings", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(card, null);
+        var dialog = Assert.Single(Application.OpenForms.OfType<PlaybackSettingsDialog>());
+
+        await (Task)Method("NewProjectAsync").Invoke(form, null)!;
+        Assert.Empty(manager.Current.Sounds);
+        Assert.True(dialog.IsDisposed);
         form.CloseWithoutSavePromptForSmokeTest();
     });
+
+    [Fact]
+    public void PlaybackDialog_BlocksPlaybackShortcutsAndKeepsEmergencyStop() => RunOnSta(() =>
+    {
+        using var directory = new TestDirectory();
+        var path = directory.GetPath("cue.wav");
+        using (var writer = new WaveFileWriter(path, new WaveFormat(48000, 16, 1)))
+        {
+            writer.Write(new byte[9600], 0, 9600);
+        }
+        using var manager = new ProjectManager(new ProjectSerializer());
+        var sound = new SoundDefinition { File = path, Key = "A" };
+        manager.Current.Sounds.Add(sound);
+        using var engine = CreateEngine();
+        using var form = CreateForm(manager, engine, directory.Path);
+        form.Show();
+        PumpUntil((Task)Field("_outputConfigurationTask").GetValue(form)!);
+
+        var card = Assert.Single(Descendants(form).OfType<SoundCard>());
+        card.EnsureDetailsCreated();
+        typeof(SoundCard).GetMethod("ShowPlaybackSettings", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(card, null);
+        var dialog = Assert.Single(Application.OpenForms.OfType<PlaybackSettingsDialog>());
+        var speed = Descendants(dialog).OfType<NumericUpDown>().First();
+        var editor = Assert.Single(speed.Controls.OfType<TextBoxBase>());
+        editor.Focus();
+        var filter = (ShortcutMessageFilter)Field("_messageFilter").GetValue(form)!;
+
+        bool DeliverKey(Control target, Keys key, bool repeat = false)
+        {
+            var message = Message.Create(target.Handle, 0x0100, (IntPtr)key, (IntPtr)(repeat ? 0x40000001 : 1));
+            return filter.PreFilterMessage(ref message);
+        }
+
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        engine.PlaybackStarted += (_, _) => started.TrySetResult();
+        WinFormsTest.WithNeutralKeyboard(() =>
+        {
+            Assert.False(DeliverKey(editor, Keys.A));
+            form.Activate();
+            Application.DoEvents();
+            // A queued message for the dialog still belongs to its original target.
+            Assert.False(DeliverKey(editor, Keys.A));
+            form.ActiveControl = null;
+            Assert.True(DeliverKey(form, Keys.A));
+        });
+        PumpUntil(started.Task);
+        Assert.Equal(pondex.Audio.PlaybackState.Playing, engine.GetState(sound.Id));
+
+        dialog.Activate();
+        speed.Value = 1.2m;
+        Assert.Equal(1.2f, sound.Speed);
+        Assert.Equal(pondex.Audio.PlaybackState.Playing, engine.GetState(sound.Id));
+
+        using var unrelated = new Form();
+        WinFormsTest.WithKeyboardState(() =>
+        {
+            Assert.False(DeliverKey(unrelated, Keys.R));
+            Assert.True(DeliverKey(editor, Keys.R, repeat: true));
+            Assert.Equal(pondex.Audio.PlaybackState.Playing, engine.GetState(sound.Id));
+            Assert.True(DeliverKey(editor, Keys.R));
+        }, Keys.ControlKey, Keys.ShiftKey);
+        var stopped = (Task)Field("_manualEmergencyStopTask").GetValue(form)!;
+        PumpUntil(stopped);
+        stopped.GetAwaiter().GetResult();
+        Assert.Equal(pondex.Audio.PlaybackState.Stopped, engine.GetState(sound.Id));
+        form.CloseWithoutSavePromptForSmokeTest();
+    });
+
+    private static bool IsWindowAbove(Form upper, Form lower)
+    {
+        const uint nextWindow = 2;
+        for (var window = GetWindow(upper.Handle, nextWindow); window != IntPtr.Zero; window = GetWindow(window, nextWindow))
+        {
+            if (window == lower.Handle) { return true; }
+        }
+        return false;
+    }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern IntPtr GetWindow(IntPtr window, uint command);
 
     [Theory]
     [InlineData(false)]

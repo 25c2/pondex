@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using pondex.Project;
 
 namespace pondex.UI;
@@ -16,7 +17,7 @@ public sealed class PlaybackSettingsDialog : Form
         ClientSize = new Size(690, 390);
         MinimumSize = new Size(480, 310);
         AutoScaleMode = AutoScaleMode.Dpi;
-        StartPosition = FormStartPosition.CenterParent;
+        StartPosition = FormStartPosition.CenterScreen;
         MaximizeBox = false;
         MinimizeBox = true;
         DpiWindowHelper.Attach(this);
@@ -83,6 +84,9 @@ public sealed class PlaybackSettingsDialog : Form
         _pan.ValueChanged += (_, _) => NotifySettingsChanged();
         _allowVolumeBoost.CheckedChanged += (_, _) => NotifySettingsChanged();
     }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal MainForm? ShortcutHost { get; init; }
 
     public event EventHandler? SettingsChanged;
 

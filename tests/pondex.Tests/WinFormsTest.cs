@@ -27,14 +27,18 @@ internal static class WinFormsTest
         return preferences;
     }
 
-    internal static void WithNeutralKeyboard(Action action)
+    internal static void WithNeutralKeyboard(Action action) => WithKeyboardState(action);
+
+    internal static void WithKeyboardState(Action action, params Keys[] pressedKeys)
     {
         // Synthetic WM_KEY*/WM_MOUSEWHEEL messages otherwise inherit physical
-        // Shift/Alt/mouse-button state from the interactive desktop. Only neutralize
-        // this test thread's keyboard-state table; do not inject OS key-up events.
+        // modifier/mouse-button state from the interactive desktop. Change only
+        // this test thread's keyboard-state table.
         var original = new byte[256];
         Assert.True(GetKeyboardState(original));
-        Assert.True(SetKeyboardState(new byte[256]));
+        var state = new byte[256];
+        foreach (var key in pressedKeys) { state[(int)key] = 0x80; }
+        Assert.True(SetKeyboardState(state));
         try { action(); }
         finally { Assert.True(SetKeyboardState(original)); }
     }

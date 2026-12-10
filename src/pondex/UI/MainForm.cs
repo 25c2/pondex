@@ -319,8 +319,7 @@ public sealed class MainForm : Form
             () => _projectManager.Current.GroupShortcuts,
             IsEditingText,
             ExecuteShortcuts);
-        _messageFilter = new ShortcutMessageFilter(HandleWindowShortcut,
-            hwnd => Control.FromChildHandle(hwnd)?.FindForm() is { } form && IsOwnedWindow(form));
+        _messageFilter = new ShortcutMessageFilter(HandleShortcutMessage);
         Application.AddMessageFilter(_messageFilter);
         _globalHook.KeyChanged += OnGlobalKeyChanged;
 
@@ -3261,11 +3260,20 @@ public sealed class MainForm : Form
             eventArgs.SoundId,
             eventArgs.EndReason == PlaybackEndReason.Natural);
 
-    private bool IsOwnedWindow(Form form)
+    private bool HandleShortcutMessage(IntPtr hwnd, Keys key, bool down, bool repeat)
+    {
+        if (Control.FromChildHandle(hwnd)?.FindForm() is not { } form || !IsShortcutWindow(form)) { return false; }
+
+        // Route stop keys and releases even from a dialog, but only start playback from the main window.
+        return (!down || form == this || key is (Keys.Control | Keys.R) or (Keys.Control | Keys.Shift | Keys.R))
+            && HandleWindowShortcut(key, down, repeat);
+    }
+
+    private bool IsShortcutWindow(Form form)
     {
         for (Form? window = form; window is not null; window = window.Owner)
         {
-            if (window == this) { return true; }
+            if (window == this || window is PlaybackSettingsDialog dialog && dialog.ShortcutHost == this) { return true; }
         }
         return false;
     }

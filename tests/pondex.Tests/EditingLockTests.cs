@@ -29,7 +29,7 @@ public sealed class EditingLockTests
         var card = Descendants(form).OfType<SoundCard>().Single();
         card.EnsureDetailsCreated();
         Call(card, "ShowPlaybackSettings");
-        var dialog = form.OwnedForms.OfType<PlaybackSettingsDialog>().Single();
+        var dialog = Field<PlaybackSettingsDialog>(card, "_playbackDialog");
         var before = JsonSerializer.Serialize(manager.Current);
         var originalProject = manager.Current;
         form.BeginInvoke(() => Call(form, "AddSoundFiles", (object)new[] { directory.GetPath("queued.wav") }));

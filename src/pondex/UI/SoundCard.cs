@@ -781,9 +781,22 @@ public sealed class SoundCard : UserControl
             existing.Activate();
             return;
         }
-        var dialog = new PlaybackSettingsDialog(Sound);
+        var host = FindForm();
+        var dialog = new PlaybackSettingsDialog(Sound) { ShortcutHost = host as MainForm };
+        if (host is not null)
+        {
+            var area = Screen.FromControl(host).WorkingArea;
+            var bounds = host.Bounds;
+            var placement = new Rectangle(
+                bounds.X + (bounds.Width - dialog.Width) / 2,
+                bounds.Y + (bounds.Height - dialog.Height) / 2,
+                dialog.Width, dialog.Height);
+            dialog.StartPosition = FormStartPosition.Manual;
+            dialog.Location = DpiWindowHelper.CalculateFittedBounds(placement, area).Location;
+        }
+
         _playbackDialog = dialog;
-        dialog.FormClosed += (_, _) => _playbackDialog = null;
+        dialog.Disposed += (_, _) => _playbackDialog = null;
         UiTheme.Apply(dialog, _darkMode);
         dialog.SettingsChanged += (_, _) =>
         {
@@ -805,7 +818,7 @@ public sealed class SoundCard : UserControl
 
             UpdateDefinition();
         };
-        dialog.Show(FindForm());
+        dialog.Show();
     }
 
     private void NormalizeKeyAndUpdate()
