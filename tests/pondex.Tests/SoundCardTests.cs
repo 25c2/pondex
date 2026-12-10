@@ -224,7 +224,7 @@ public sealed class SoundCardTests
         var volume = Descendants(card).OfType<TrackBar>().Single();
         var numeric = Descendants(card)
             .OfType<NumericUpDown>()
-            .Single(control => control.Minimum == 0 && control.Maximum == 100 && control.DecimalPlaces == 0);
+            .Single(control => control.Minimum == 0 && control.Maximum == 100);
 
         volume.Value = 42;
 
@@ -239,12 +239,24 @@ public sealed class SoundCardTests
         var volume = Descendants(card).OfType<TrackBar>().Single();
         var numeric = Descendants(card)
             .OfType<NumericUpDown>()
-            .Single(control => control.Minimum == 0 && control.Maximum == 100 && control.DecimalPlaces == 0);
+            .Single(control => control.Minimum == 0 && control.Maximum == 100);
+        var changes = 0;
+        card.DefinitionChanged += (_, _) => changes++;
 
-        numeric.Value = 37;
-
+        numeric.Value = 37.125m;
         Assert.Equal(37, volume.Value);
-        Assert.Equal(0.37f, sound.Volume);
+        Assert.Equal(0.37125f, sound.Volume);
+        Assert.Equal(1, changes);
+
+        numeric.Value = 37.375m;
+        Assert.Equal(37, volume.Value);
+        Assert.Equal(0.37375f, sound.Volume);
+        Assert.Equal(2, changes);
+
+        volume.Value = 42;
+        Assert.Equal(42, numeric.Value);
+        Assert.Equal(0.42f, sound.Volume);
+        Assert.Equal(3, changes);
     }
 
     [Fact]

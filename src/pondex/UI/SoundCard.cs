@@ -141,9 +141,9 @@ public sealed class SoundCard : UserControl
         {
             Minimum = 0,
             Maximum = ProjectLimits.GetMaxVolumePercent(sound),
-            DecimalPlaces = 0,
+            DecimalPlaces = ProjectLimits.VolumePercentDecimalPlaces,
             Increment = 1,
-            Value = _volumeTrack.Value,
+            Value = ProjectLimits.ToVolumeEditorPercent(sound.Volume, ProjectLimits.GetMaxVolume(sound)),
             Dock = DockStyle.Fill,
             TextAlign = HorizontalAlignment.Right,
             Margin = new Padding(3, 5, 0, 5)
@@ -159,7 +159,8 @@ public sealed class SoundCard : UserControl
         volumePanel.Controls.Add(_volumeValue, 2, 0);
         void FitVolumeInput()
         {
-            var label = TextRenderer.MeasureText("200", _volumeValue.Font, Size.Empty, TextFormatFlags.SingleLine).Width;
+            var sample = 888.88888m.ToString(CultureInfo.CurrentCulture);
+            var label = TextRenderer.MeasureText(sample, _volumeValue.Font, Size.Empty, TextFormatFlags.SingleLine).Width;
             var spinner = _volumeValue.Controls.Cast<Control>().Where(child => child is not TextBoxBase)
                 .Select(child => child.Width).DefaultIfEmpty().Max();
             volumePanel.ColumnStyles[2].Width = label + Math.Max(spinner, _volumeValue.LogicalToDeviceUnits(20))
@@ -246,39 +247,8 @@ public sealed class SoundCard : UserControl
                 UpdatePreferredHeight();
             }
         };
-        _volumeTrack.ValueChanged += (_, _) =>
-        {
-            if (_editingLocked)
-            {
-                if (!_suppressVolumeChanged) { UpdateVolumeRange(); }
-                return;
-            }
-            if (_volumeValue.Value != _volumeTrack.Value)
-            {
-                _volumeValue.Value = _volumeTrack.Value;
-            }
-
-            if (_suppressVolumeChanged)
-            {
-                return;
-            }
-
-            Sound.Volume = _volumeTrack.Value / 100.0f;
-            DefinitionChanged?.Invoke(this, EventArgs.Empty);
-        };
-        _volumeValue.ValueChanged += (_, _) =>
-        {
-            if (_editingLocked)
-            {
-                if (!_suppressVolumeChanged) { UpdateVolumeRange(); }
-                return;
-            }
-            var value = decimal.ToInt32(_volumeValue.Value);
-            if (_volumeTrack.Value != value)
-            {
-                _volumeTrack.Value = value;
-            }
-        };
+        _volumeTrack.ValueChanged += (_, _) => EditVolume(_volumeTrack.Value / 100f);
+        _volumeValue.ValueChanged += (_, _) => EditVolume((float)(_volumeValue.Value / 100));
         _volumeTrack.MouseUp += (_, eventArgs) =>
         {
             if (_editingLocked || eventArgs.Button != MouseButtons.Right)
@@ -291,17 +261,8 @@ public sealed class SoundCard : UserControl
                 (int)Math.Round(eventArgs.X * (double)_volumeTrack.Maximum / availableWidth),
                 _volumeTrack.Minimum,
                 _volumeTrack.Maximum);
-            _suppressVolumeChanged = true;
-            try
-            {
-                _volumeTrack.Value = targetPercent;
-            }
-            finally
-            {
-                _suppressVolumeChanged = false;
-            }
-
-            Sound.Volume = targetPercent / 100.0f;
+            Sound.Volume = targetPercent / 100f;
+            UpdateVolumeRange();
             var seconds = Sound.FadeOut.Enabled ? Sound.FadeOut.Value : 0;
             if (seconds > 0)
             {
@@ -335,6 +296,23 @@ public sealed class SoundCard : UserControl
         if (locked) { _playbackDialog?.Dispose(); }
     }
 
+    private void EditVolume(float volume)
+    {
+        if (_suppressVolumeChanged) { return; }
+        if (_editingLocked)
+        {
+            UpdateVolumeRange();
+            return;
+        }
+
+        if (Sound.Volume != volume)
+        {
+            Sound.Volume = volume;
+            UpdateVolumeRange();
+            DefinitionChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
     private void UpdateVolumeRange()
     {
         var previous = _suppressVolumeChanged;
@@ -344,9 +322,9 @@ public sealed class SoundCard : UserControl
             var maximum = ProjectLimits.GetMaxVolumePercent(Sound);
             _volumeTrack.Maximum = maximum;
             _volumeValue.Maximum = maximum;
-            var percent = ProjectLimits.ToVolumePercent(Sound.Volume, ProjectLimits.GetMaxVolume(Sound));
-            _volumeTrack.Value = percent;
-            _volumeValue.Value = percent;
+            var maxGain = ProjectLimits.GetMaxVolume(Sound);
+            _volumeTrack.Value = ProjectLimits.ToVolumePercent(Sound.Volume, maxGain);
+            _volumeValue.Value = ProjectLimits.ToVolumeEditorPercent(Sound.Volume, maxGain);
         }
         finally { _suppressVolumeChanged = previous; }
     }

@@ -529,7 +529,7 @@ public sealed class MainForm : Form
         {
             Minimum = 0,
             Maximum = 100,
-            DecimalPlaces = 0,
+            DecimalPlaces = ProjectLimits.VolumePercentDecimalPlaces,
             Increment = 1,
             Value = 100,
             Dock = DockStyle.None,
@@ -632,8 +632,8 @@ public sealed class MainForm : Form
                 var scale = header.DeviceDpi / 96F;
                 // Nested absolute columns can keep their original pixel widths after DPI/font
                 // changes. Reserve the full text and the actual up/down button width instead.
-                var digits = new string('8', masterVolumeValue.Maximum.ToString("F0", CultureInfo.InvariantCulture).Length);
-                var textWidth = TextRenderer.MeasureText(digits, masterVolumeValue.Font, Size.Empty, TextFormatFlags.SingleLine).Width;
+                var sample = 888.88888m.ToString(CultureInfo.CurrentCulture);
+                var textWidth = TextRenderer.MeasureText(sample, masterVolumeValue.Font, Size.Empty, TextFormatFlags.SingleLine).Width;
                 var spinnerWidth = masterVolumeValue.Controls.Cast<Control>()
                     .Where(control => control is not TextBoxBase).Select(control => control.Width).DefaultIfEmpty(0).Max();
                 var numericWidth = textWidth + Math.Max(spinnerWidth, (int)Math.Ceiling(20 * scale)) + (int)Math.Ceiling(8 * scale);
@@ -819,33 +819,8 @@ public sealed class MainForm : Form
             _stopwatchMode = true;
             UpdateClockDisplay();
         };
-        masterVolumeControl.ValueChanged += (_, _) =>
-        {
-            if ((_editingLocked || _manualEmergencyStopping) && !_applyingProjectSettings) { RestoreMasterVolume(); return; }
-            if (masterVolumeValue.Value != masterVolumeControl.Value)
-            {
-                masterVolumeValue.Value = masterVolumeControl.Value;
-            }
-
-            if (_applyingProjectSettings)
-            {
-                return;
-            }
-
-            var volume = masterVolumeControl.Value / 100.0f;
-            _audioEngine.MasterVolume = volume;
-            _projectManager.Current.Settings.MasterVolume = volume;
-            _projectManager.MarkDirty(shortcutBindingsChanged: false);
-        };
-        masterVolumeValue.ValueChanged += (_, _) =>
-        {
-            if ((_editingLocked || _manualEmergencyStopping) && !_applyingProjectSettings) { RestoreMasterVolume(); return; }
-            var value = decimal.ToInt32(masterVolumeValue.Value);
-            if (masterVolumeControl.Value != value)
-            {
-                masterVolumeControl.Value = value;
-            }
-        };
+        masterVolumeControl.ValueChanged += (_, _) => EditMasterVolume(masterVolumeControl.Value / 100f);
+        masterVolumeValue.ValueChanged += (_, _) => EditMasterVolume((float)(masterVolumeValue.Value / 100));
         masterMuteControl.CheckedChanged += (_, _) =>
         {
             if ((_editingLocked || _manualEmergencyStopping) && !_applyingProjectSettings)
@@ -934,16 +909,35 @@ public sealed class MainForm : Form
         _disableEditLockItem.Enabled = _editingLocked;
     }
 
+    private void EditMasterVolume(float volume)
+    {
+        if (_applyingProjectSettings) { return; }
+        if (_editingLocked || _manualEmergencyStopping)
+        {
+            RestoreMasterVolume();
+            return;
+        }
+
+        if (_projectManager.Current.Settings.MasterVolume != volume)
+        {
+            _projectManager.Current.Settings.MasterVolume = volume;
+            RestoreMasterVolume();
+            _audioEngine.MasterVolume = volume;
+            _projectManager.MarkDirty(shortcutBindingsChanged: false);
+        }
+    }
+
     private void RestoreMasterVolume()
     {
+        var previous = _applyingProjectSettings;
         _applyingProjectSettings = true;
         try
         {
-            var percent = ProjectLimits.ToVolumePercent(_projectManager.Current.Settings.MasterVolume, 1);
-            _masterVolume.Value = percent;
-            _masterVolumeValue.Value = percent;
+            var volume = _projectManager.Current.Settings.MasterVolume;
+            _masterVolume.Value = ProjectLimits.ToVolumePercent(volume, 1);
+            _masterVolumeValue.Value = ProjectLimits.ToVolumeEditorPercent(volume, 1);
         }
-        finally { _applyingProjectSettings = false; }
+        finally { _applyingProjectSettings = previous; }
     }
 
     private void ResetProjectRuntime()
@@ -2553,7 +2547,7 @@ public sealed class MainForm : Form
         _applyingProjectSettings = true;
         try
         {
-            _masterVolume.Value = ProjectLimits.ToVolumePercent(settings.MasterVolume, 1);
+            RestoreMasterVolume();
             _masterMute.Checked = settings.MasterMute;
         }
         finally

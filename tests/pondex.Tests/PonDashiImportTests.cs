@@ -1,4 +1,6 @@
 using System.Security;
+using System.Security.Cryptography;
+using System.Xml;
 using System.Text;
 using pondex.Project;
 
@@ -51,6 +53,7 @@ public sealed class PonDashiImportTests
         var xml = Example.Replace("{oldOpening}", SecurityElement.Escape(oldOpening), StringComparison.Ordinal)
             .Replace("{bell}", SecurityElement.Escape(bell), StringComparison.Ordinal);
         await File.WriteAllTextAsync(source, xml);
+        var sourceHash = SHA256.HashData(await File.ReadAllBytesAsync(source));
 
         var serializer = new ProjectSerializer();
         using var manager = new ProjectManager(serializer);
@@ -62,7 +65,7 @@ public sealed class PonDashiImportTests
         Assert.True(manager.IsDirty);
         Assert.Equal("学校公演", model.Project.Name);
         Assert.Equal("#5656A9", model.Project.ThemeColor);
-        Assert.Equal(0.65f, model.Settings.MasterVolume, 4);
+        AssertGain(-1225, model.Settings.MasterVolume);
         Assert.True(model.Settings.MasterMute);
         Assert.True(model.Settings.SilentLoop);
         Assert.True(model.Settings.ExclusiveGroups);
@@ -78,7 +81,8 @@ public sealed class PonDashiImportTests
         Assert.Equal("0", model.Sounds[1].Key);
         Assert.Equal(opening, manager.ResolvePlaybackPath(cue));
         Assert.Equal(bell, manager.ResolvePlaybackPath(model.Sounds[1]));
-        Assert.Equal(0.79f, cue.Volume, 4);
+        AssertGain(-2367, model.Settings.MasterVolume * cue.Volume);
+        Assert.Equal(1f, model.Sounds[1].Volume);
         Assert.Equal(-0.35f, cue.Pan, 4);
         Assert.Equal(1.25f, cue.Speed);
         Assert.Equal(1f, cue.Pitch);
@@ -106,11 +110,14 @@ public sealed class PonDashiImportTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => manager.SaveAsAsync(directory.GetPath("new.xml")));
         await manager.SaveAsAsync(convertedPath);
         Assert.Equal(xml, await File.ReadAllTextAsync(source));
+        Assert.Equal(sourceHash, SHA256.HashData(await File.ReadAllBytesAsync(source)));
         Assert.False(manager.IsDirty);
         Assert.False(manager.RequiresSaveAs);
         var converted = await serializer.LoadAsync(convertedPath);
         Assert.False(converted.IsPonDashiImport);
         Assert.True(converted.Settings.ExclusiveGroups);
+        Assert.Equal(model.Settings.MasterVolume, converted.Settings.MasterVolume);
+        Assert.Equal(cue.Volume, converted.Sounds[0].Volume);
         Assert.Equal(opening, ProjectPath.Resolve(convertedPath, converted.Sounds[0].File));
         Assert.Equal(bell, ProjectPath.Resolve(convertedPath, converted.Sounds[1].File));
         Assert.Equal(converted.Sounds[0].Id, converted.Triggers[2].Parameters.SourceSoundId);
@@ -118,10 +125,14 @@ public sealed class PonDashiImportTests
     }
 
     [Theory]
-    [InlineData(0, 0f)]
-    [InlineData(100, 0.1f)]
-    [InlineData(1000, 1f)]
-    public async Task Import_ConvertsThousandStepMasterVolume(int original, float expected)
+    [InlineData(0, null)]
+    [InlineData(1, -9981)]
+    [InlineData(100, -8100)]
+    [InlineData(200, -6400)]
+    [InlineData(500, -2500)]
+    [InlineData(999, -1)]
+    [InlineData(1000, 0)]
+    public async Task Import_ConvertsThousandStepMasterVolume(int original, int? attenuation)
     {
         using var directory = new TestDirectory();
         var source = directory.GetPath("stage");
@@ -129,7 +140,96 @@ public sealed class PonDashiImportTests
             <ProjectSettings><masterVolume>{original}</masterVolume><element /></ProjectSettings>
             """);
         var project = await new ProjectSerializer().LoadAsync(source);
-        Assert.Equal(expected, project.Settings.MasterVolume, 4);
+        AssertGain(attenuation, project.Settings.MasterVolume);
+    }
+
+    [Theory]
+    [InlineData(0, 1000, false, null)]
+    [InlineData(1, 1, false, -10000)]
+    [InlineData(1, 1000, false, -9801)]
+    [InlineData(20, 1000, false, -6400)]
+    [InlineData(50, 1000, false, -2500)]
+    [InlineData(80, 1000, false, -400)]
+    [InlineData(100, 1000, false, 0)]
+    [InlineData(50, 0, false, null)]
+    [InlineData(50, 500, false, -5625)]
+    [InlineData(80, 500, false, -3600)]
+    [InlineData(80, 900, true, -784)]
+    [InlineData(101, 1000, false, null)]
+    [InlineData(-1, 1000, false, null)]
+    [InlineData(100, 1001, false, null)]
+    public async Task Import_MatchesCombinedAttenuationAtSavedMaster(int volume, int master, bool mute, int? attenuation)
+    {
+        using var directory = new TestDirectory();
+        var source = directory.GetPath("volume.xml");
+        await File.WriteAllTextAsync(source, $"""
+            <ProjectSettings><masterVolume>{master}</masterVolume><mute>{XmlConvert.ToString(mute)}</mute>
+              <element><SoundElement><volume>{volume}</volume></SoundElement></element>
+            </ProjectSettings>
+            """);
+        var project = await new ProjectSerializer().LoadAsync(source);
+        var cue = Assert.Single(project.Sounds);
+        Assert.Equal(mute, project.Settings.MasterMute);
+        Assert.False(cue.AllowVolumeBoost);
+        AssertGain(attenuation, project.Settings.MasterVolume * cue.Volume);
+        if (master == 0) { AssertGain(-2500, cue.Volume); }
+        Assert.Equal(master != 1000, project.LoadWarnings.Any(warning => warning.Contains("MASTERを上げる", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void Converter_CombinedGainIsFiniteBoundedAndMonotonicOnBothAxes()
+    {
+        var priorMaster = new float[101];
+        for (var master = 0; master <= 1000; master++)
+        {
+            var masterGain = LegacyVolumeConverter.MasterGain(master);
+            Assert.InRange(masterGain, 0, 1);
+            var priorIndividual = 0f;
+            for (var volume = 0; volume <= 100; volume++)
+            {
+                var individual = LegacyVolumeConverter.IndividualGain(volume, master, masterGain);
+                Assert.InRange(individual, 0, 1);
+                var combined = individual * masterGain;
+                // Products at an identical native step can differ by a float ULP.
+                Assert.True(combined + 1e-7f >= priorMaster[volume] && combined + 1e-7f >= priorIndividual);
+                priorMaster[volume] = priorIndividual = combined;
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(0f)]
+    [InlineData(0.000631f)]
+    [InlineData(0.1f)]
+    [InlineData(0.5f)]
+    [InlineData(1f)]
+    [InlineData(2f)]
+    public async Task ExistingPondex_RoundTripsLinearVolumeExactly(float volume)
+    {
+        using var directory = new TestDirectory();
+        var path = directory.GetPath("linear.pondex");
+        var serializer = new ProjectSerializer();
+        var model = new ProjectModel();
+        model.Settings.MasterVolume = Math.Min(volume, 1);
+        model.Sounds.Add(new SoundDefinition { Volume = volume, AllowVolumeBoost = volume > 1 });
+        await serializer.SaveAsync(path, model);
+
+        var reopened = await serializer.LoadAsync(path);
+        Assert.Equal(model.Settings.MasterVolume, reopened.Settings.MasterVolume);
+        Assert.Equal(volume, Assert.Single(reopened.Sounds).Volume);
+    }
+
+    private static void AssertGain(int? attenuation, float gain)
+    {
+        if (attenuation is { } hundredthsOfDb)
+        {
+            var expected = Math.Pow(10, hundredthsOfDb / 2000d);
+            Assert.InRange((double)gain, expected * (1 - 1e-6), expected * (1 + 1e-6));
+        }
+        else
+        {
+            Assert.Equal(0, gain);
+        }
     }
 
     [Fact]

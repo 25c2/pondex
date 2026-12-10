@@ -7,7 +7,6 @@ namespace pondex.Project;
 // Compatibility with the XML fields written by PonDashiKun 1.7.0.
 internal static class PonDashiProjectReader
 {
-    private const int MasterVolumeMaximum = 1000;
     private static readonly HashSet<string> ProjectFields = new(StringComparer.Ordinal)
     {
         "windowSize", "windowLocation", "ctrlLocation", "masterVolume", "mute", "allowBackgroundInput",
@@ -82,7 +81,13 @@ internal static class PonDashiProjectReader
             model.Project.Name = Path.GetFileNameWithoutExtension(projectPath);
             var color = project.Int("formBackColor");
             model.Project.ThemeColor = LegacyColor((int)project.Bounded("formBackColor", color, 0, 9, 0));
-            model.Settings.MasterVolume = project.Volume("masterVolume", MasterVolumeMaximum);
+            var masterVolume = project.Volume("masterVolume", LegacyVolumeConverter.MasterMaximum);
+            var masterGain = LegacyVolumeConverter.MasterGain(masterVolume);
+            model.Settings.MasterVolume = masterGain;
+            if (masterVolume != LegacyVolumeConverter.MasterMaximum && sounds.Elements("SoundElement").Any())
+            {
+                warnings.Add("無印の保存時点の音量に合わせて換算しました。MASTERを上げると無印より大きくなる場合があります。フェード中の音量変化も含め、再生前に確認してください。");
+            }
             model.Settings.MasterMute = project.Read("mute", XmlConvert.ToBoolean, false, true);
             model.Settings.BackgroundInput = project.Bool("allowBackgroundInput");
             model.Settings.SilentLoop = project.Bool("silentWaveLoop");
@@ -107,7 +112,9 @@ internal static class PonDashiProjectReader
                 }
                 var fields = new Fields(element, SoundFields, $"音源{model.Sounds.Count + 1}", warnings);
                 var name = fields.Text("name");
-                var sound = ReadSound(fields, projectPath, name, model.Sounds.Count + 1);
+                var volume = fields.Volume("volume", LegacyVolumeConverter.IndividualMaximum);
+                var gain = LegacyVolumeConverter.IndividualGain(volume, masterVolume, masterGain);
+                var sound = ReadSound(fields, projectPath, name, model.Sounds.Count + 1, gain);
                 model.Sounds.Add(sound);
                 if (!string.IsNullOrEmpty(name) && !names.TryAdd(name, sound.Id)) { names[name] = null; }
                 model.Settings.ExclusiveGroups |= sound.Group.Length > 0;
@@ -151,7 +158,7 @@ internal static class PonDashiProjectReader
         }
     }
 
-    private static SoundDefinition ReadSound(Fields fields, string projectPath, string? name, int number)
+    private static SoundDefinition ReadSound(Fields fields, string projectPath, string? name, int number, float gain)
     {
         var file = ResolveSoundFile(projectPath, fields.Text("filePathRel"), fields.Text("filePath"), out var ambiguous);
         if (string.IsNullOrWhiteSpace(name))
@@ -190,7 +197,7 @@ internal static class PonDashiProjectReader
             File = file,
             Key = key,
             Group = group,
-            Volume = fields.Volume("volume", 100),
+            Volume = gain,
             Pan = fields.Bounded("pan", fields.Int("pan"), -100, 100, 0) / 100,
             Speed = fields.Bounded("pitch", fields.Float("pitch", 1), 0.5f, 2, 1),
             FadeIn = new FadeSettings { Enabled = fadeIn > 0, Value = fadeIn },
@@ -369,7 +376,7 @@ internal static class PonDashiProjectReader
 
         internal bool Bool(string field) => Read(field, XmlConvert.ToBoolean, false, false);
 
-        internal float Volume(string field, int maximum)
+        internal int Volume(string field, int maximum)
         {
             if (!_values.ContainsKey(field)) { Warn($"「{field}」が未指定のため音量を0にしました。"); }
             var parsed = Read(field, XmlConvert.ToInt32, 0, 0);
@@ -378,7 +385,7 @@ internal static class PonDashiProjectReader
                 Warn($"「{field}」が範囲外のため音量を0にしました。");
                 return 0;
             }
-            return (float)parsed / maximum;
+            return parsed;
         }
 
         internal float Bounded(string field, float value, float min, float max, float fallback)

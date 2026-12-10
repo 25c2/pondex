@@ -539,6 +539,82 @@ public sealed class MainFormRegressionTests
     });
 
     [Fact]
+    public void FractionalVolumesSurviveUiPlaybackAndSave()
+    {
+        RunOnSta(() =>
+        {
+            using var directory = new TestDirectory();
+            var serializer = new ProjectSerializer();
+            using var manager = new ProjectManager(serializer);
+            using var engine = CreateEngine();
+            var wave = directory.GetPath("fractional.wav");
+            using (var writer = new WaveFileWriter(wave, new WaveFormat(48000, 16, 1)))
+            {
+                writer.Write(new byte[9600], 0, 9600);
+            }
+            const float originalGain = 0.000631f;
+            manager.Current.Settings.MasterVolume = originalGain;
+            var sound = new SoundDefinition { File = wave, Volume = originalGain };
+            manager.Current.Sounds.Add(sound);
+            using var form = CreateForm(manager, engine, directory.Path);
+            form.Show();
+            Application.DoEvents();
+
+            var masterTrack = (TrackBar)Field("_masterVolume").GetValue(form)!;
+            var masterNumber = Assert.Single(masterTrack.Parent!.Controls.OfType<NumericUpDown>());
+            var card = Assert.Single(Descendants(form).OfType<SoundCard>());
+            var cueNumber = Assert.Single(Descendants(card).OfType<NumericUpDown>());
+            Assert.Equal(0.06310m, masterNumber.Value);
+            Assert.Equal(0.06310m, cueNumber.Value);
+            Assert.Equal(0, masterTrack.Value);
+
+            typeof(SoundCard).GetMethod("ShowPlaybackSettings", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(card, null);
+            Assert.Single(form.OwnedForms.OfType<PlaybackSettingsDialog>()).Close();
+            form.Size = form.MinimumSize;
+            Method("ApplyProjectSettings").Invoke(form, null);
+            Method("RebuildSoundCards").Invoke(form, null);
+            Method("SetEditingLocked").Invoke(form, [true]);
+            masterNumber.Value = 50;
+            Assert.Equal(0.06310m, masterNumber.Value);
+            Method("SetEditingLocked").Invoke(form, [false]);
+            Application.DoEvents();
+            Assert.Equal(originalGain, engine.MasterVolume);
+            Assert.Equal(originalGain, sound.Volume);
+            Assert.False(manager.IsDirty);
+
+            var output = (Task)Field("_outputConfigurationTask").GetValue(form)!;
+            PumpUntil(output);
+            output.GetAwaiter().GetResult();
+            var play = (Task)Method("PlaySoundAsync").Invoke(form, [sound.Id])!;
+            PumpUntil(play);
+            play.GetAwaiter().GetResult();
+            Assert.Equal(pondex.Audio.PlaybackState.Playing, engine.GetState(sound.Id));
+            engine.StopImmediately(sound.Id);
+            Assert.False(manager.IsDirty);
+
+            var path = directory.GetPath("fractional.pondex");
+            var save = serializer.SaveAsync(path, manager.Current);
+            PumpUntil(save);
+            save.GetAwaiter().GetResult();
+            var load = serializer.LoadAsync(path);
+            PumpUntil(load);
+            var reopened = load.GetAwaiter().GetResult();
+            Assert.Equal(originalGain, reopened.Settings.MasterVolume);
+            Assert.Equal(originalGain, Assert.Single(reopened.Sounds).Volume);
+
+            masterNumber.Value = 0.125m;
+            Assert.Equal(0, masterTrack.Value);
+            Assert.Equal(0.00125f, manager.Current.Settings.MasterVolume);
+            Assert.Equal(0.00125f, engine.MasterVolume);
+            Assert.True(manager.IsDirty);
+            masterTrack.Value = 37;
+            Assert.Equal(37, masterNumber.Value);
+            Assert.Equal(0.37f, engine.MasterVolume);
+            form.CloseWithoutSavePromptForSmokeTest();
+        });
+    }
+
+    [Fact]
     public void MinimumWindow_KeepsMasterVolumeUsable() => RunOnSta(() =>
     {
         using var directory = new TestDirectory();

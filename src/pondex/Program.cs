@@ -20,7 +20,9 @@ internal static class Program
         Application.SetCompatibleTextRenderingDefault(false);
 
         var smokeTest = args.Contains("--smoke-test", StringComparer.OrdinalIgnoreCase);
-        var localApplicationData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var localApplicationData = smokeTest
+            ? Path.Combine(AppContext.BaseDirectory, "SmokeTest")
+            : Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var userDirectory = Path.Combine(localApplicationData, "pondex");
         var outputPreferences = string.IsNullOrEmpty(localApplicationData)
             ? null : new OutputDevicePreferences(Path.Combine(userDirectory, "Audio"));
