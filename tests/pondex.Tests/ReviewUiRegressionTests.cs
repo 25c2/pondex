@@ -60,8 +60,12 @@ public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
             var tabs = (TabControl)root.GetControlFromPosition(0, 3)!;
             defaultHeight = header.Height;
             var master = Descendants(header).OfType<TrackBar>().Single();
-            var controls = master.Parent!.Controls.Cast<Control>().ToArray();
+            var masterPanel = (TableLayoutPanel)master.Parent!;
+            var controls = masterPanel.Controls.Cast<Control>()
+                .Where(control => masterPanel.GetRow(control) == masterPanel.GetRow(master)).ToArray();
             var centers = controls.Select(control => control.Top + control.Height / 2).ToArray();
+            var measuredControls = Descendants(header).Where(control => control is Button or CheckBox or NumericUpDown).ToArray();
+            var controlHeights = measuredControls.Select(control => control.Height).ToArray();
             Assert.InRange(centers.Max() - centers.Min(), 0, 2);
 
             void Mouse(string method, int y) => typeof(HeaderResizeGrip).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!
@@ -72,6 +76,7 @@ public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
             Application.DoEvents();
             grownHeight = header.Height;
             Assert.True(grownHeight > defaultHeight);
+            Assert.Equal(controlHeights, measuredControls.Select(control => control.Height));
             var minimumTabsHeight = HeaderHeight.Scale(112, root.DeviceDpi);
             Assert.True(tabs.Height >= minimumTabsHeight,
                 $"Tab height {tabs.Height}px is below {minimumTabsHeight}px at {root.DeviceDpi} DPI. "

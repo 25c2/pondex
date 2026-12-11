@@ -566,6 +566,14 @@ public sealed class MainFormRegressionTests
             var cueNumber = Assert.Single(Descendants(card).OfType<NumericUpDown>());
             Assert.Equal(0.06310m, masterNumber.Value);
             Assert.Equal(0.06310m, cueNumber.Value);
+            var formatted = 0.06m.ToString(System.Globalization.CultureInfo.CurrentCulture);
+            Assert.Equal(formatted, masterNumber.Text);
+            Assert.Equal(formatted, cueNumber.Text);
+            var masterEditor = Assert.Single(masterNumber.Controls.OfType<TextBoxBase>());
+            var cueEditor = Assert.Single(cueNumber.Controls.OfType<TextBoxBase>());
+            form.ActiveControl = masterEditor;
+            form.ActiveControl = cueEditor;
+            form.ActiveControl = masterTrack;
             Assert.Equal(0, masterTrack.Value);
 
             typeof(SoundCard).GetMethod("ShowPlaybackSettings", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(card, null);
@@ -636,7 +644,8 @@ public sealed class MainFormRegressionTests
         {
             form.Size = new Size(width + form.Width - form.ClientSize.Width, form.MinimumSize.Height);
             Application.DoEvents();
-            Assert.Equal(3, header.ColumnCount);
+            Assert.Same(master.Parent, numeric.Parent);
+            Assert.Same(master.Parent, mute.Parent);
             Assert.True(master.Width >= 80, $"MASTERスライダー幅: {master.Width}");
             var viewport = form.RectangleToScreen(form.ClientRectangle);
             foreach (var control in new Control[] { header, master, numeric, mute, upperStop, status })
@@ -666,24 +675,65 @@ public sealed class MainFormRegressionTests
         // Size the header's parent directly: Windows can clamp top-level form sizes.
         var root = (TableLayoutPanel)header.Parent!;
         root.Dock = DockStyle.None;
-        ReadOnlySpan<int> logicalWidths = [900, 1100, 1249, 1250, 1500, 1249, 900, 1500];
+        ReadOnlySpan<int> logicalWidths = [500, 900, 1180, 500, 1500, 500, 900];
         foreach (var logicalWidth in logicalWidths)
         {
-            var compact = logicalWidth < 1250;
+            var compact = logicalWidth == 500;
             var width = (int)(logicalWidth * header.DeviceDpi / 96F);
             root.Width = width + header.Margin.Horizontal;
             root.PerformLayout();
             Application.DoEvents();
             Assert.Equal(width, header.ClientSize.Width);
-            Assert.Equal(compact ? 3 : 6, header.ColumnCount);
+            Assert.Equal(compact ? 1 : 3, header.ColumnCount);
             Assert.Equal(compact ? 4 : 2, header.RowCount);
             var mute = Assert.Single(master.Parent.Controls.OfType<CheckBox>());
             Assert.True(master.Parent.ClientRectangle.Contains(mute.Bounds), $"幅{logicalWidth}: mute={mute.Bounds}, panel={master.Parent.ClientRectangle}");
             Assert.All(master.Parent.Controls.Cast<Control>(), control => Assert.True(master.Parent.ClientRectangle.Contains(control.Bounds)));
             Assert.True(master.Width >= 80, $"幅{logicalWidth}のMASTERスライダー幅: {master.Width}");
+            var actions = Descendants(header).OfType<Button>()
+                .Where(button => button.Text.Contains("音源追加", StringComparison.Ordinal)
+                    || button.Text.Contains("全停止", StringComparison.Ordinal)
+                    || button.Text == "緊急停止")
+                .ToArray();
+            Assert.Equal(3, actions.Length);
+            Assert.Single(actions.Select(button => button.Top).Distinct());
+            Assert.Equal(actions, actions.OrderBy(button => button.Left));
         }
 
         form.CloseWithoutSavePromptForSmokeTest();
+    });
+
+    [Fact]
+    public void DiagnosticMenu_MovesCommandsAndPreservesTimingToggle() => RunOnSta(() =>
+    {
+        using var directory = new TestDirectory();
+        using var manager = new ProjectManager(new ProjectSerializer());
+        using var engine = CreateEngine();
+        using var form = CreateForm(manager, engine, directory.Path);
+        var menu = form.MainMenuStrip!;
+        var operations = Assert.IsType<ToolStripMenuItem>(menu.Items[1]);
+        var help = Assert.IsType<ToolStripMenuItem>(menu.Items[3]);
+        var troubleshooting = Assert.Single(help.DropDownItems.OfType<ToolStripMenuItem>(),
+            item => item.Text == "診断・トラブルシューティング(&T)");
+        Assert.Equal(6, troubleshooting.DropDownItems.Count);
+        foreach (ToolStripItem command in troubleshooting.DropDownItems)
+        {
+            Assert.DoesNotContain(operations.DropDownItems.OfType<ToolStripMenuItem>(), item => item.Text == command.Text);
+        }
+
+        var stop = Assert.Single(operations.DropDownItems.OfType<ToolStripMenuItem>(),
+            item => item.ShortcutKeyDisplayString == "Ctrl+R");
+        var emergency = Assert.Single(operations.DropDownItems.OfType<ToolStripMenuItem>(),
+            item => item.ShortcutKeyDisplayString == "Ctrl+Shift+R");
+        Assert.Equal("全停止(&R)", stop.Text);
+        Assert.Equal("緊急停止", emergency.Text);
+        var toggle = Assert.Single(troubleshooting.DropDownItems.OfType<ToolStripMenuItem>(),
+            item => item.Text == "再生開始を計測");
+        toggle.PerformClick();
+        Assert.True(toggle.Checked);
+        Assert.True(engine.PlaybackTimingEnabled);
+        toggle.PerformClick();
+        Assert.False(engine.PlaybackTimingEnabled);
     });
 
     [Fact]
@@ -1506,6 +1556,8 @@ public sealed class MainFormRegressionTests
         WinFormsTest.Note("clock contrast: create form");
         using var form = CreateForm(manager, engine, directory.Path);
         var clock = (Label)typeof(MainForm).GetField("_clockLabel", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(form)!;
+        var mute = (CheckBox)Field("_masterMute").GetValue(form)!;
+        Assert.Equal(Color.White.ToArgb(), mute.ForeColor.ToArgb());
         WinFormsTest.Note("clock contrast: update clock");
         Method("UpdateClockDisplay").Invoke(form, null);
         Assert.NotEqual(clock.BackColor.ToArgb(), clock.ForeColor.ToArgb());

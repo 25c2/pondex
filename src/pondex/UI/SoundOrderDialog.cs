@@ -52,18 +52,47 @@ public sealed class SoundOrderDialog : Form
             FullRowSelect = true,
             MultiSelect = false,
             HideSelection = false,
-            GridLines = true,
+            OwnerDraw = true,
             Sorting = SortOrder.None
         };
         _list.Columns.Add("順番", 56);
         _list.Columns.Add("音源名", 380);
         _list.Columns.Add("グループ", 150);
         _list.Columns.Add("キー", 90);
-        _list.SizeChanged += (_, _) =>
+        void FitColumns()
         {
-            var fixedWidth = _list.Columns.Cast<ColumnHeader>().Where(column => column.Index != 1).Sum(column => column.Width);
-            _list.Columns[1].Width = Math.Max(160, _list.ClientSize.Width - fixedWidth - SystemInformation.VerticalScrollBarWidth - 4);
+            var padding = _list.LogicalToDeviceUnits(12);
+            var orderWidth = TextRenderer.MeasureText("順番", _list.Font, Size.Empty, TextFormatFlags.SingleLine).Width + padding;
+            _list.Columns[0].Width = Math.Max(_list.LogicalToDeviceUnits(56), orderWidth);
+            _list.Columns[2].Width = _list.LogicalToDeviceUnits(150);
+            _list.Columns[3].Width = _list.LogicalToDeviceUnits(90);
+            var fixedWidth = _list.Columns[0].Width + _list.Columns[2].Width + _list.Columns[3].Width;
+            _list.Columns[1].Width = Math.Max(_list.LogicalToDeviceUnits(120),
+                _list.ClientSize.Width - fixedWidth - SystemInformation.VerticalScrollBarWidth - 4);
+        }
+
+        _list.SizeChanged += (_, _) => FitColumns();
+        _list.FontChanged += (_, _) => FitColumns();
+        _list.DpiChangedAfterParent += (_, _) => FitColumns();
+        _list.DrawColumnHeader += (_, args) =>
+        {
+            using var background = new SolidBrush(ControlPaint.Light(_list.BackColor, 0.12f));
+            args.Graphics.FillRectangle(background, args.Bounds);
+            DrawCell(args.Graphics, args.Header?.Text, args.Bounds, _list.ForeColor);
         };
+        _list.DrawItem += (_, args) => args.DrawDefault = !args.Item.Selected;
+        _list.DrawSubItem += (_, args) =>
+        {
+            if (args.Item is not { Selected: true })
+            {
+                args.DrawDefault = true;
+                return;
+            }
+
+            args.Graphics.FillRectangle(SystemBrushes.Highlight, args.Bounds);
+            DrawCell(args.Graphics, args.SubItem?.Text, args.Bounds, Color.White);
+        };
+        _list.ItemSelectionChanged += (_, args) => _list.Invalidate(args.Item?.Bounds ?? Rectangle.Empty);
         _list.SelectedIndexChanged += (_, _) => UpdateButtons();
         root.Controls.Add(_list, 0, 1);
 
@@ -116,7 +145,8 @@ public sealed class SoundOrderDialog : Form
 
     public IReadOnlyList<Guid> OrderedSoundIds => _sounds.Select(sound => sound.Id).ToArray();
 
-    private int SelectedIndex => _list.SelectedIndices.Count == 1 ? _list.SelectedIndices[0] : -1;
+    private int SelectedIndex => _list.SelectedItems.Count == 1 && _list.SelectedItems[0].Tag is Guid id
+        ? _sounds.FindIndex(sound => sound.Id == id) : -1;
 
     internal bool MoveSelectedTo(int targetIndex)
     {
@@ -188,6 +218,13 @@ public sealed class SoundOrderDialog : Form
             item.Focused = true;
             item.EnsureVisible();
         }
+    }
+
+    private void DrawCell(Graphics graphics, string? text, Rectangle bounds, Color foreground)
+    {
+        bounds.Inflate(-_list.LogicalToDeviceUnits(4), 0);
+        TextRenderer.DrawText(graphics, text, _list.Font, bounds, foreground,
+            TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 
     private void UpdateButtons()

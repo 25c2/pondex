@@ -14,8 +14,8 @@ public sealed class PlaybackSettingsDialog : Form
     public PlaybackSettingsDialog(SoundDefinition sound)
     {
         Text = $"再生中の調整 — {sound.Name}";
-        ClientSize = new Size(690, 390);
-        MinimumSize = new Size(480, 310);
+        ClientSize = new Size(650, 250);
+        MinimumSize = new Size(480, 220);
         AutoScaleMode = AutoScaleMode.Dpi;
         StartPosition = FormStartPosition.CenterScreen;
         MaximizeBox = false;
@@ -26,19 +26,17 @@ public sealed class PlaybackSettingsDialog : Form
             Dock = DockStyle.Top,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(18),
-            ColumnCount = 2,
+            Padding = new Padding(16, 12, 16, 4),
+            ColumnCount = 3,
             RowCount = 5
         };
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 180));
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        for (var row = 0; row < 3; row++)
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        for (var row = 0; row < root.RowCount; row++)
         {
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         }
-
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         _speed = AddValue(root, 0, "再生速度（倍）", 0.5m, 2m, (decimal)sound.Speed, 2, 1);
         _pitch = AddValue(root, 1, "音程補正 Pitch（倍）", 0.5m, 2m, (decimal)sound.Pitch, 2, 1);
         _pan = AddValue(root, 2, "Pan（左 −100 ～ 右 +100）", -100, 100, (decimal)(sound.Pan * 100), 0, 0);
@@ -50,21 +48,22 @@ public sealed class PlaybackSettingsDialog : Form
             Anchor = AnchorStyles.Left
         };
         root.Controls.Add(_allowVolumeBoost, 0, 3);
-        root.SetColumnSpan(_allowVolumeBoost, 2);
-        root.Controls.Add(new Label
+        root.SetColumnSpan(_allowVolumeBoost, 3);
+        var boostExplanation = new Label
         {
             Text = "オフにすると、100%を超えた音量は100%に戻ります。音が割れるときは音量を下げてください。",
             Dock = DockStyle.Fill,
             AutoSize = true,
-            Margin = new Padding(0, 8, 0, 8)
-        }, 0, 4);
-        root.SetColumnSpan(root.GetControlFromPosition(0, 4)!, 2);
+            Margin = new Padding(3, 6, 3, 3)
+        };
+        root.Controls.Add(boostExplanation, 0, 4);
+        root.SetColumnSpan(boostExplanation, 3);
         var footer = new FlowLayoutPanel
         {
             Dock = DockStyle.Bottom,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(12, 4, 12, 8),
+            Padding = new Padding(12, 2, 12, 8),
             FlowDirection = FlowDirection.RightToLeft,
             WrapContents = false
         };
@@ -79,6 +78,22 @@ public sealed class PlaybackSettingsDialog : Form
         Controls.Add(scroll);
         Controls.Add(footer);
         CancelButton = close;
+        void FitExplanation()
+        {
+            var width = Math.Max(1, scroll.ClientSize.Width - root.Padding.Horizontal - boostExplanation.Margin.Horizontal);
+            boostExplanation.MaximumSize = new Size(width, 0);
+        }
+
+        scroll.ClientSizeChanged += (_, _) => FitExplanation();
+        Shown += (_, _) =>
+        {
+            FitExplanation();
+            root.PerformLayout();
+            var frame = Height - ClientSize.Height;
+            ClientSize = new Size(ClientSize.Width, Math.Min(root.Height + footer.Height,
+                Screen.FromControl(this).WorkingArea.Height - frame));
+            DpiWindowHelper.FitToWorkingArea(this);
+        };
         _speed.ValueChanged += (_, _) => NotifySettingsChanged();
         _pitch.ValueChanged += (_, _) => NotifySettingsChanged();
         _pan.ValueChanged += (_, _) => NotifySettingsChanged();
@@ -141,27 +156,26 @@ public sealed class PlaybackSettingsDialog : Form
         }
     }
 
-    private static NumericUpDown AddValue(TableLayoutPanel root, int row, string caption,
+    private static CompactNumericUpDown AddValue(TableLayoutPanel root, int row, string caption,
         decimal minimum, decimal maximum, decimal value, int decimals, decimal defaultValue)
     {
-        root.Controls.Add(new Label { Text = caption, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 0, row);
+        root.Controls.Add(new Label { Text = caption, AutoSize = true, Anchor = AnchorStyles.Left }, 0, row);
         var scale = decimals == 0 ? 1 : 100;
-        var initialValue = decimal.Round(Math.Clamp(value, minimum, maximum), decimals);
-        var editor = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
-        editor.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        editor.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 88));
+        var initialValue = Math.Clamp(value, minimum, maximum);
         var slider = new TrackBar
         {
             Minimum = (int)(minimum * scale),
             Maximum = (int)(maximum * scale),
-            Value = (int)(initialValue * scale),
+            Value = (int)decimal.Round(initialValue * scale),
             SmallChange = 1,
             LargeChange = 10,
             TickStyle = TickStyle.None,
-            Dock = DockStyle.Fill,
+            AutoSize = false,
+            Height = 31,
+            Anchor = AnchorStyles.Left | AnchorStyles.Right,
             AccessibleName = caption + " スライダー"
         };
-        var control = new NumericUpDown
+        var control = new CompactNumericUpDown
         {
             Minimum = minimum,
             Maximum = maximum,
@@ -169,15 +183,23 @@ public sealed class PlaybackSettingsDialog : Form
             DecimalPlaces = decimals,
             Increment = decimals == 0 ? 1 : 0.01m,
             Anchor = AnchorStyles.Left | AnchorStyles.Right,
+            MinimumSize = new Size(88, 0),
+            TextAlign = HorizontalAlignment.Right,
             AccessibleName = caption + " 数値"
         };
-        slider.ValueChanged += (_, _) => control.Value = (decimal)slider.Value / scale;
+        var updatingSlider = false;
+        slider.ValueChanged += (_, _) =>
+        {
+            if (!updatingSlider) { control.Value = (decimal)slider.Value / scale; }
+        };
         control.ValueChanged += (_, _) =>
         {
             var position = (int)decimal.Round(control.Value * scale);
             if (slider.Value != position)
             {
-                slider.Value = position;
+                updatingSlider = true;
+                try { slider.Value = position; }
+                finally { updatingSlider = false; }
             }
         };
         slider.MouseDown += (_, args) =>
@@ -187,9 +209,8 @@ public sealed class PlaybackSettingsDialog : Form
                 control.Value = defaultValue;
             }
         };
-        editor.Controls.Add(slider, 0, 0);
-        editor.Controls.Add(control, 1, 0);
-        root.Controls.Add(editor, 1, row);
+        root.Controls.Add(slider, 1, row);
+        root.Controls.Add(control, 2, row);
         return control;
     }
 }

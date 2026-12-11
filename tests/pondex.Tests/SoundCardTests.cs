@@ -26,7 +26,6 @@ public sealed class SoundCardTests
         var editors = Descendants(card).OfType<TextBox>().ToArray();
         Assert.Contains(editors, editor => editor.Width == 170 && editor.MaxLength == ProjectLimits.MaxNameLength);
         Assert.Contains(editors, editor => editor.Width == 100 && editor.MaxLength == ProjectLimits.MaxGroupLength);
-        Assert.Contains(editors, editor => editor.Width == 230 && editor.MaxLength == ProjectLimits.MaxMemoLength);
     }
 
     [Fact]
@@ -106,28 +105,28 @@ public sealed class SoundCardTests
     public void Escape_RestoresValueFromWhenEditingStartedAndFinishesEditing(bool hideAfterEditing) => WinFormsTest.Run(() =>
     {
         using var form = new Form();
-        var sound = new SoundDefinition { Memo = "変更前" };
+        var sound = new SoundDefinition { Name = "変更前" };
         using var card = new SoundCard(sound);
         card.EnsureDetailsCreated();
         form.Controls.Add(card);
         form.Show();
         var detailsButton = DetailsButton(card);
         detailsButton.PerformClick();
-        var memoEditor = Descendants(card)
+        var nameEditor = Descendants(card)
             .OfType<TextBox>()
             .Single(textBox => textBox.Text == "変更前");
-        card.ActiveControl = memoEditor;
-        Assert.Same(memoEditor, card.ActiveControl);
-        memoEditor.Text = "変更後";
+        card.ActiveControl = nameEditor;
+        Assert.Same(nameEditor, card.ActiveControl);
+        nameEditor.Text = "変更後";
 
-        RaiseKeyDown(memoEditor, Keys.Escape);
+        RaiseKeyDown(nameEditor, Keys.Escape);
         if (hideAfterEditing) { form.Hide(); }
 
-        Assert.False(memoEditor.ContainsFocus);
+        Assert.False(nameEditor.ContainsFocus);
         Assert.Same(detailsButton, card.ActiveControl);
         Assert.Same(card, form.ActiveControl);
-        Assert.Equal("変更前", memoEditor.Text);
-        Assert.Equal("変更前", sound.Memo);
+        Assert.Equal("変更前", nameEditor.Text);
+        Assert.Equal("変更前", sound.Name);
     });
 
     [Theory]
@@ -145,18 +144,55 @@ public sealed class SoundCardTests
         var keyEditor = Descendants(card)
             .OfType<TextBox>()
             .Single(textBox => textBox.MaxLength == 20);
-        var memoLabel = Descendants(card)
+        var fileLabel = Descendants(card)
             .OfType<Label>()
-            .Single(label => label.Text == "メモ");
+            .Single(label => label.Text == "ファイル");
         card.ActiveControl = keyEditor;
         Assert.Same(keyEditor, card.ActiveControl);
 
-        RaiseMouseDown(memoLabel);
+        RaiseMouseDown(fileLabel);
         if (hideAfterEditing) { form.Hide(); }
 
         Assert.False(keyEditor.ContainsFocus);
         Assert.Same(detailsButton, card.ActiveControl);
         Assert.Same(card, form.ActiveControl);
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MemoEditor_PreservesExistingMemoUntilConfirmed(bool confirm) => WinFormsTest.Run(() =>
+    {
+        using var form = new Form { ShowInTaskbar = false, Opacity = 0 };
+        var sound = new SoundDefinition { Memo = "変更前" };
+        using var card = new SoundCard(sound);
+        form.Controls.Add(card);
+        form.Show();
+        DetailsButton(card).PerformClick();
+        Assert.DoesNotContain(Descendants(card).OfType<TextBox>(), textBox => textBox.Text == sound.Memo);
+        var memo = Descendants(card).OfType<Button>().Single(button => button.Text == "メモ…");
+        var loaded = string.Empty;
+        var memoMaxLength = 0;
+        var changes = 0;
+        card.DefinitionChanged += (_, _) => changes++;
+        form.BeginInvoke(() =>
+        {
+            var dialog = Application.OpenForms.Cast<Form>().Single(window => window.Text == "メモ");
+            var input = Descendants(dialog).OfType<TextBox>().Single();
+            loaded = input.Text;
+            memoMaxLength = input.MaxLength;
+            input.Text = "変更後";
+            ((Button)(confirm ? dialog.AcceptButton : dialog.CancelButton)!).PerformClick();
+        });
+
+        memo.PerformClick();
+
+        Assert.Equal("変更前", loaded);
+        Assert.Equal(ProjectLimits.MaxMemoLength, memoMaxLength);
+        Assert.Equal(confirm ? "変更後" : "変更前", sound.Memo);
+        Assert.Equal(confirm ? 1 : 0, changes);
+        card.SetEditingLocked(true);
+        Assert.False(memo.Enabled);
     });
 
     [Fact]

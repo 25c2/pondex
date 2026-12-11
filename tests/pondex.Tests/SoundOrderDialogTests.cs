@@ -34,11 +34,20 @@ public sealed class SoundOrderDialogTests
         var originalOrder = sounds.Select(sound => sound.Id).ToArray();
         using var dialog = ShowDialog(sounds);
         var position = Descendants(dialog).OfType<NumericUpDown>().Single();
+        var list = Descendants(dialog).OfType<ListView>().Single();
+        position.Focus();
         position.Value = 3;
         Button(dialog, "番へ移動").PerformClick();
+        Assert.True(list.OwnerDraw);
+        Assert.False(list.HideSelection);
+        Assert.Equal(sounds[0].Id, Assert.Single(list.SelectedItems.Cast<ListViewItem>()).Tag);
+        list.Items[1].Selected = true;
+        Button(dialog, "先頭へ").PerformClick();
+        Assert.Equal(sounds[2].Id, Assert.Single(list.SelectedItems.Cast<ListViewItem>()).Tag);
+        Assert.Equal(sounds[2].Id, dialog.OrderedSoundIds[0]);
 
         Assert.Equal(sounds[0].Id, dialog.OrderedSoundIds[2]);
-        Assert.Equal(3, position.Value);
+        Assert.Equal(1, position.Value);
         Assert.Equal(originalOrder, sounds.Select(sound => sound.Id));
         Button(dialog, "キャンセル").PerformClick();
         Assert.Equal(DialogResult.Cancel, dialog.DialogResult);

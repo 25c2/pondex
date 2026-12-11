@@ -73,6 +73,22 @@ public sealed class PlaybackSettingsDialogTests
         Assert.Equal(2, changes);
     });
 
+    [Fact]
+    public void RoundedSlidersDoNotOverwriteHigherPrecisionValues()
+    {
+        var sound = new SoundDefinition { Speed = 1.12345f, Pitch = 0.87654f, Pan = 0.06321f };
+        using var dialog = new PlaybackSettingsDialog(sound);
+        Assert.Equal(sound.Speed, dialog.Speed);
+        Assert.Equal(sound.Pitch, dialog.Pitch);
+        Assert.Equal(sound.Pan, dialog.Pan);
+
+        var input = Descendants(dialog).OfType<NumericUpDown>().First();
+        input.Value = 1.23456m;
+        Assert.Equal(1.23456m, input.Value);
+        Assert.Equal(123, Descendants(dialog).OfType<TrackBar>().First().Value);
+        Assert.Equal(sound.Pitch, dialog.Pitch);
+    }
+
     private static IEnumerable<Control> Descendants(Control parent)
     {
         foreach (Control child in parent.Controls)

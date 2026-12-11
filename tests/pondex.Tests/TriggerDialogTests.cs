@@ -80,6 +80,42 @@ public sealed class TriggerDialogTests
             combo.GetItemText(combo.SelectedItem) == "不明なグループ: 消えたグループ");
     }
 
+    [Fact]
+    public void ChangingConditionKeepsElapsedPrecisionAndUnitWithinItsRow() => WinFormsTest.Run(() =>
+    {
+        var source = new SoundDefinition { Name = "音源1" };
+        var target = new SoundDefinition { Name = "音源2" };
+        var elapsed = TimeSpan.FromTicks(1_234_567);
+        var trigger = new TriggerDefinition
+        {
+            TriggerType = TriggerType.SoundElapsed,
+            TargetSoundId = target.Id,
+            Action = TriggerAction.Stop,
+            Parameters = new TriggerParameters { Elapsed = elapsed, SourceSoundId = source.Id }
+        };
+        using var dialog = new TriggerDialog(trigger, [source, target]) { ShowInTaskbar = false, Opacity = 0 };
+        dialog.Show();
+        Application.DoEvents();
+        var input = Descendants(dialog).OfType<NumericUpDown>().Single();
+        var unit = Assert.Single(input.Parent!.Controls.OfType<Label>());
+        Assert.Equal("秒", unit.Text);
+        Assert.True(unit.Left >= input.Right);
+        Assert.Equal(0.1234567m, input.Value);
+        var type = Descendants(dialog).OfType<ComboBox>().Single(combo => combo.SelectedItem is TriggerType);
+        var soundElapsedHeight = dialog.ClientSize.Height;
+
+        type.SelectedItem = TriggerType.ClockTime;
+        Assert.False(input.Visible);
+        Assert.False(unit.Visible);
+        Assert.True(dialog.ClientSize.Height < soundElapsedHeight);
+        type.SelectedItem = TriggerType.SoundElapsed;
+        Assert.True(unit.Visible);
+        Assert.Equal(soundElapsedHeight, dialog.ClientSize.Height);
+        ((Button)dialog.AcceptButton!).PerformClick();
+        Assert.Equal(elapsed, trigger.Parameters.Elapsed);
+        Assert.False(dialog.HasChanges);
+    });
+
     private static IEnumerable<Control> Descendants(Control parent)
     {
         foreach (Control child in parent.Controls)

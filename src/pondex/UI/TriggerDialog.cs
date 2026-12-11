@@ -33,8 +33,8 @@ public sealed class TriggerDialog : Form
         StartPosition = FormStartPosition.CenterParent;
         MaximizeBox = false;
         MinimizeBox = false;
-        ClientSize = new Size(580, 390);
-        MinimumSize = new Size(440, 280);
+        ClientSize = new Size(580, 310);
+        MinimumSize = new Size(440, 210);
         DpiWindowHelper.Attach(this);
 
         var root = new TableLayoutPanel
@@ -42,15 +42,15 @@ public sealed class TriggerDialog : Form
             Dock = DockStyle.Top,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(14),
+            Padding = new Padding(14, 12, 14, 4),
             ColumnCount = 2,
             RowCount = 8
         };
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 170));
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         for (var row = 0; row < 8; row++)
         {
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         }
 
         _enabledCheck = new CheckBox { Text = "有効", Checked = definition.Enabled, AutoSize = true };
@@ -64,7 +64,7 @@ public sealed class TriggerDialog : Form
             Width = 120,
             Value = DateTime.Today + (definition.Parameters.ClockTime?.ToTimeSpan() ?? TimeSpan.Zero)
         };
-        _elapsedSeconds = new NumericUpDown
+        _elapsedSeconds = new CompactNumericUpDown
         {
             Minimum = 0,
             Maximum = TriggerEnableRules.MaxElapsedSeconds,
@@ -74,7 +74,7 @@ public sealed class TriggerDialog : Form
                 definition.Parameters.Elapsed?.TotalSeconds ?? 0,
                 0,
                 TriggerEnableRules.MaxElapsedSeconds),
-            Width = 140
+            Width = 120
         };
         var names = BuildSoundNames(sounds);
         var soundItems = sounds.Select(sound => new SoundItem(sound.Id, names[sound.Id])).ToList();
@@ -94,7 +94,15 @@ public sealed class TriggerDialog : Form
         AddRow(root, 1, "メモ", _memoText);
         AddRow(root, 2, "トリガ条件", _typeCombo);
         var timeLabel = AddRow(root, 3, "指定時刻", _clockTime);
-        var elapsedLabel = AddRow(root, 4, "経過秒", _elapsedSeconds);
+        var elapsedField = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = false,
+            Margin = Padding.Empty
+        };
+        elapsedField.Controls.AddRange([_elapsedSeconds, new Label { Text = "秒", AutoSize = true, Anchor = AnchorStyles.None }]);
+        var elapsedLabel = AddRow(root, 4, "経過時間", elapsedField);
         var sourceLabel = AddRow(root, 5, "条件の音源", _sourceSoundCombo);
         AddRow(root, 6, "アクション", _actionCombo);
         AddRow(root, 7, "対象音源・グループ", _targetSoundCombo);
@@ -102,12 +110,14 @@ public sealed class TriggerDialog : Form
         var buttons = new FlowLayoutPanel
         {
             Dock = DockStyle.Bottom,
-            Height = 52,
-            Padding = new Padding(8),
-            FlowDirection = FlowDirection.RightToLeft
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = new Padding(8, 4, 8, 8),
+            FlowDirection = FlowDirection.RightToLeft,
+            WrapContents = false
         };
-        var okButton = new Button { Text = "OK", Width = 90, Height = 32 };
-        var cancelButton = new Button { Text = "キャンセル", DialogResult = DialogResult.Cancel, Width = 90, Height = 32 };
+        var okButton = new Button { Text = "OK", AutoSize = true, MinimumSize = new Size(90, 32) };
+        var cancelButton = new Button { Text = "キャンセル", DialogResult = DialogResult.Cancel, AutoSize = true, MinimumSize = new Size(90, 32) };
         okButton.Click += (_, _) => SaveAndClose();
         buttons.Controls.Add(okButton);
         buttons.Controls.Add(cancelButton);
@@ -126,20 +136,41 @@ public sealed class TriggerDialog : Form
                 && (type is not (TriggerType.SoundEnded or TriggerType.SoundElapsed)
                     || _sourceSoundCombo.SelectedItem is SoundItem { Missing: false });
         }
+        void FitContent()
+        {
+            root.PerformLayout();
+            var frame = Height - ClientSize.Height;
+            var height = Math.Min(root.Height + buttons.Height, Screen.FromControl(this).WorkingArea.Height - frame);
+            ClientSize = new Size(ClientSize.Width, height);
+            DpiWindowHelper.FitToWorkingArea(this);
+        }
+
         void UpdateConditionRows()
         {
             UpdateConditionControls();
-            void SetVisible(int row, Label label, Control input)
+            root.SuspendLayout();
+            void SetVisible(int row, Label label, Control field, bool visible)
             {
-                label.Visible = input.Visible = input.Enabled;
-                root.RowStyles[row].Height = input.Enabled ? HeaderHeight.Scale(40, root.DeviceDpi) : 0;
+                label.Visible = field.Visible = visible;
+                root.RowStyles[row].SizeType = visible ? SizeType.AutoSize : SizeType.Absolute;
+                root.RowStyles[row].Height = 0;
             }
-            SetVisible(3, timeLabel, _clockTime);
-            SetVisible(4, elapsedLabel, _elapsedSeconds);
-            SetVisible(5, sourceLabel, _sourceSoundCombo);
+            SetVisible(3, timeLabel, _clockTime, _clockTime.Enabled);
+            SetVisible(4, elapsedLabel, elapsedField, _elapsedSeconds.Enabled);
+            SetVisible(5, sourceLabel, _sourceSoundCombo, _sourceSoundCombo.Enabled);
+            root.ResumeLayout(true);
         }
-        _typeCombo.SelectedValueChanged += (_, _) => { UpdateConditionRows(); UpdateAcceptButton(); };
-        root.DpiChangedAfterParent += (_, _) => UpdateConditionRows();
+
+        _typeCombo.SelectedValueChanged += (_, _) =>
+        {
+            UpdateConditionRows();
+            UpdateAcceptButton();
+            if (Visible) { FitContent(); }
+        };
+        Shown += (_, _) =>
+        {
+            if (Height > MinimumSize.Height) { FitContent(); }
+        };
         _actionCombo.SelectedValueChanged += (_, _) => UpdateAcceptButton();
         _targetSoundCombo.SelectedValueChanged += (_, _) => UpdateAcceptButton();
         _sourceSoundCombo.SelectedValueChanged += (_, _) => UpdateAcceptButton();
@@ -356,9 +387,11 @@ public sealed class TriggerDialog : Form
         var label = new Label
         {
             Text = text,
-            Dock = DockStyle.Fill,
-            TextAlign = ContentAlignment.MiddleLeft
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(3, 4, 12, 4)
         };
+        control.Margin = new Padding(control.Margin.Left, 4, control.Margin.Right, 4);
         root.Controls.Add(label, 0, row);
         root.Controls.Add(control, 1, row);
         return label;

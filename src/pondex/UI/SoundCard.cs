@@ -22,12 +22,11 @@ public sealed class SoundCard : UserControl
     private TextBox _keyText = null!;
     private TextBox _groupText = null!;
     private TextBox _nameText = null!;
-    private TextBox _memoText = null!;
     private TextBox _fileText = null!;
     private NumericUpDown _panValue = null!;
     private NumericUpDown _pitchValue = null!;
     private CheckBox _loopCheck = null!;
-    private NumericUpDown _loopStart = null!;
+    private CompactNumericUpDown _loopStart = null!;
     private CheckBox _fadeInCheck = null!;
     private NumericUpDown _fadeInValue = null!;
     private CheckBox _fadeOutCheck = null!;
@@ -48,7 +47,6 @@ public sealed class SoundCard : UserControl
     private int _collapsedHeight = DefaultCollapsedHeight;
     private bool _editingLocked;
     private readonly Func<string> _resolveSoundPath;
-    private string _loopDisplayText = string.Empty;
     private Label? _legacyLoopLabel;
     private CancellationTokenSource? _loopProbe;
 
@@ -137,8 +135,9 @@ public sealed class SoundCard : UserControl
             Value = ProjectLimits.ToVolumePercent(sound.Volume, ProjectLimits.GetMaxVolume(sound)),
             Dock = DockStyle.Fill
         };
-        _volumeValue = new NumericUpDown
+        _volumeValue = new CompactNumericUpDown
         {
+            IsVolumePercent = true,
             Minimum = 0,
             Maximum = ProjectLimits.GetMaxVolumePercent(sound),
             DecimalPlaces = ProjectLimits.VolumePercentDecimalPlaces,
@@ -150,20 +149,27 @@ public sealed class SoundCard : UserControl
         };
         var volumePanel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1 };
         volumePanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        volumePanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 48));
+        volumePanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute));
         volumePanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        volumePanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 58));
-        volumePanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 18));
-        volumePanel.Controls.Add(new Label { Text = "音量", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter }, 0, 0);
+        volumePanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute));
+        volumePanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute));
+        var volumeLabel = new Label { Text = "音量", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter };
+        var volumeUnit = new Label { Text = "%", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
+        volumePanel.Controls.Add(volumeLabel, 0, 0);
         volumePanel.Controls.Add(_volumeTrack, 1, 0);
         volumePanel.Controls.Add(_volumeValue, 2, 0);
+        volumePanel.Controls.Add(volumeUnit, 3, 0);
         void FitVolumeInput()
         {
+            static int LabelWidth(Label label) =>
+                TextRenderer.MeasureText(label.Text, label.Font, Size.Empty, TextFormatFlags.SingleLine).Width + label.Margin.Horizontal;
+            volumePanel.ColumnStyles[0].Width = Math.Max(volumeLabel.LogicalToDeviceUnits(48), LabelWidth(volumeLabel));
+            volumePanel.ColumnStyles[3].Width = LabelWidth(volumeUnit);
             var sample = 888.88888m.ToString(CultureInfo.CurrentCulture);
-            var label = TextRenderer.MeasureText(sample, _volumeValue.Font, Size.Empty, TextFormatFlags.SingleLine).Width;
+            var valueWidth = TextRenderer.MeasureText(sample, _volumeValue.Font, Size.Empty, TextFormatFlags.SingleLine).Width;
             var spinner = _volumeValue.Controls.Cast<Control>().Where(child => child is not TextBoxBase)
                 .Select(child => child.Width).DefaultIfEmpty().Max();
-            volumePanel.ColumnStyles[2].Width = label + Math.Max(spinner, _volumeValue.LogicalToDeviceUnits(20))
+            volumePanel.ColumnStyles[2].Width = valueWidth + Math.Max(spinner, _volumeValue.LogicalToDeviceUnits(20))
                 + _volumeValue.Margin.Horizontal + _volumeValue.LogicalToDeviceUnits(10);
 
             var volumeHeight = _volumeValue.PreferredHeight + _volumeValue.Margin.Vertical + volumePanel.Margin.Vertical;
@@ -174,7 +180,6 @@ public sealed class SoundCard : UserControl
             MinimumSize = new Size(MinimumSize.Width, _collapsedHeight);
             UpdatePreferredHeight();
         }
-        volumePanel.Controls.Add(new Label { Text = "%", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 3, 0);
 
         root.Controls.Add(_nameLabel, 0, 0);
         root.SetColumnSpan(_nameLabel, 2);
@@ -208,6 +213,8 @@ public sealed class SoundCard : UserControl
         root.SetColumnSpan(_detailsPanel, 4);
 
         Controls.Add(root);
+        volumeLabel.FontChanged += (_, _) => FitVolumeInput();
+        volumeUnit.FontChanged += (_, _) => FitVolumeInput();
         _volumeValue.FontChanged += (_, _) => FitVolumeInput();
         _volumeValue.DpiChangedAfterParent += (_, _) => FitVolumeInput();
         FitVolumeInput();
@@ -339,7 +346,7 @@ public sealed class SoundCard : UserControl
             _nameText = new TextBox { Text = sound.Name, Width = 170, MaxLength = ProjectLimits.MaxNameLength };
             _keyText = new TextBox { Text = sound.Key, Width = 52, MaxLength = 20 };
             _groupText = new TextBox { Text = sound.Group, Width = 100, MaxLength = ProjectLimits.MaxGroupLength };
-            _panValue = new NumericUpDown
+            _panValue = new CompactNumericUpDown
             {
                 Minimum = -100,
                 Maximum = 100,
@@ -348,7 +355,7 @@ public sealed class SoundCard : UserControl
                 Width = 64
             };
             _loopCheck = new CheckBox { Text = "ループ", Checked = sound.Loop.Enabled, AutoSize = true };
-            _loopStart = new NumericUpDown
+            _loopStart = new CompactNumericUpDown
             {
                 Minimum = 0,
                 Maximum = 24 * 60 * 60,
@@ -360,7 +367,7 @@ public sealed class SoundCard : UserControl
                     24 * 60 * 60),
                 Width = 92
             };
-            _pitchValue = new NumericUpDown
+            _pitchValue = new CompactNumericUpDown
             {
                 Minimum = 0.50m,
                 Maximum = 2.00m,
@@ -373,16 +380,14 @@ public sealed class SoundCard : UserControl
             _fadeInValue = CreateFadeValue(sound.FadeIn.Value);
             _fadeOutCheck = new CheckBox { Text = "Fade Out", Checked = sound.FadeOut.Enabled, AutoSize = true };
             _fadeOutValue = CreateFadeValue(sound.FadeOut.Value);
-            _memoText = new TextBox { Text = sound.Memo, Width = 230, MaxLength = ProjectLimits.MaxMemoLength };
             AddLabeled(_detailsContent, "名前", _nameText);
             AddLabeled(_detailsContent, "キー", _keyText);
             AddLabeled(_detailsContent, "グループ", _groupText);
             AddLabeled(_detailsContent, "Pan", _panValue);
             AddLabeled(_detailsContent, "Pitch", _pitchValue);
-            AddToggleValue(_detailsContent, _loopCheck, "開始（秒）", _loopStart);
-            AddToggleValue(_detailsContent, _fadeInCheck, "秒", _fadeInValue);
-            AddToggleValue(_detailsContent, _fadeOutCheck, "秒", _fadeOutValue);
-            AddLabeled(_detailsContent, "メモ", _memoText);
+            AddToggleValue(_detailsContent, _loopCheck, "開始", _loopStart);
+            AddToggleValue(_detailsContent, _fadeInCheck, null, _fadeInValue);
+            AddToggleValue(_detailsContent, _fadeOutCheck, null, _fadeOutValue);
             _fileText = new TextBox
             {
                 Text = sound.File,
@@ -414,7 +419,10 @@ public sealed class SoundCard : UserControl
             _detailsContent.Controls.Add(deleteButton);
             var playbackSettingsButton = new Button { Text = "再生調整…", AutoSize = true, Height = 28 };
             playbackSettingsButton.Click += (_, _) => ShowPlaybackSettings();
+            var memoButton = new Button { Text = "メモ…", AutoSize = true, Height = 28 };
+            memoButton.Click += (_, _) => EditMemo();
             _detailsContent.Controls.Add(playbackSettingsButton);
+            _detailsContent.Controls.Add(memoButton);
             _toolTip.SetToolTip(playbackSettingsButton, "再生を止めずに速度・音程・Panを変更します。");
             _toolTip.SetToolTip(_keyText, "空白は使用できません。A、2、F1などのキー名を入力します。");
             _toolTip.SetToolTip(_panValue, "-100で左、0で中央、+100で右。右クリックで中央へ戻せます。");
@@ -444,9 +452,7 @@ public sealed class SoundCard : UserControl
                 if (_updatingPlaybackSettings) { return; }
                 _loopSecondsEdited = true;
                 UpdateDefinition();
-                _loopDisplayText = _loopStart.Text;
             };
-            _loopStart.Validated += (_, _) => CommitLoopStartInput();
             _fadeInCheck.CheckedChanged += (_, _) =>
             {
                 SetDefaultFadeSecondsWhenEnabled(_fadeInCheck, _fadeInValue);
@@ -459,7 +465,6 @@ public sealed class SoundCard : UserControl
                 UpdateDefinition();
             };
             _fadeOutValue.ValueChanged += (_, _) => UpdateDefinition();
-            _memoText.TextChanged += (_, _) => UpdateDefinition();
 
             RegisterEditor(_nameText);
             RegisterEditor(_keyText);
@@ -469,10 +474,8 @@ public sealed class SoundCard : UserControl
             RegisterEditor(_loopStart);
             RegisterEditor(_fadeInValue);
             RegisterEditor(_fadeOutValue);
-            RegisterEditor(_memoText);
 
             RegisterBackgroundFocusTargets(_detailsContent);
-            _loopDisplayText = _loopStart.Text;
             _detailsCreated = true;
             UiTheme.Apply(_detailsPanel, _darkMode);
             StartLoopDisplayProbe();
@@ -581,51 +584,44 @@ public sealed class SoundCard : UserControl
         Font = UiTheme.CreateFont(10F, FontStyle.Bold)
     };
 
-    private static void AddLabeled(FlowLayoutPanel panel, string text, Control control)
+    private static void AddLabeled(FlowLayoutPanel panel, string text, Control control) =>
+        AddDetailField(panel, DetailLabel(text), control);
+
+    private static void AddToggleValue(FlowLayoutPanel panel, CheckBox toggle, string? caption, Control valueControl)
     {
-        var field = new FlowLayoutPanel
+        if (caption is null)
+        {
+            AddDetailField(panel, toggle, valueControl, DetailLabel("秒"));
+        }
+        else
+        {
+            AddDetailField(panel, toggle, DetailLabel(caption), valueControl, DetailLabel("秒"));
+        }
+    }
+
+    private static Label DetailLabel(string text) =>
+        new() { Text = text, AutoSize = true, Margin = new Padding(3, 0, 2, 0) };
+
+    private static void AddDetailField(FlowLayoutPanel panel, params Control[] controls)
+    {
+        var field = new TableLayoutPanel
         {
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            WrapContents = false,
+            ColumnCount = controls.Length,
+            RowCount = 1,
             Margin = new Padding(4, 2, 4, 2)
         };
-        field.Controls.Add(new Label
+        foreach (var control in controls)
         {
-            Text = text,
-            AutoSize = true,
-            Margin = new Padding(4, 7, 2, 0)
-        });
-        field.Controls.Add(control);
+            control.Anchor = AnchorStyles.Left;
+            field.Controls.Add(control);
+        }
+
         panel.Controls.Add(field);
     }
 
-    private static void AddToggleValue(
-        FlowLayoutPanel panel,
-        CheckBox toggle,
-        string valueLabel,
-        Control valueControl)
-    {
-        var field = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            WrapContents = false,
-            Margin = new Padding(4, 2, 4, 2)
-        };
-        toggle.Margin = new Padding(4, 5, 4, 0);
-        field.Controls.Add(toggle);
-        field.Controls.Add(new Label
-        {
-            Text = valueLabel,
-            AutoSize = true,
-            Margin = new Padding(2, 7, 2, 0)
-        });
-        field.Controls.Add(valueControl);
-        panel.Controls.Add(field);
-    }
-
-    private static NumericUpDown CreateFadeValue(float value) => new()
+    private static CompactNumericUpDown CreateFadeValue(float value) => new()
     {
         Minimum = 0,
         Maximum = 60,
@@ -765,11 +761,56 @@ public sealed class SoundCard : UserControl
         Sound.FadeIn.Value = (float)_fadeInValue.Value;
         Sound.FadeOut.Enabled = _fadeOutCheck.Checked;
         Sound.FadeOut.Value = (float)_fadeOutValue.Value;
-        Sound.Memo = _memoText.Text;
         _nameLabel.Text = Sound.Name;
         UpdateSummary();
         _playbackDialog?.UpdateValues(Sound);
         DefinitionChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void EditMemo()
+    {
+        if (_editingLocked) { return; }
+
+        using var dialog = new Form
+        {
+            Text = "メモ",
+            ClientSize = new Size(420, 160),
+            MinimumSize = new Size(300, 160),
+            AutoScaleMode = AutoScaleMode.Dpi,
+            StartPosition = FormStartPosition.CenterParent,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            ShowInTaskbar = false,
+            Padding = new Padding(12)
+        };
+        DpiWindowHelper.Attach(dialog);
+        var input = new TextBox
+        {
+            AccessibleName = "メモ",
+            Dock = DockStyle.Fill,
+            Multiline = true,
+            MaxLength = ProjectLimits.MaxMemoLength,
+            Text = Sound.Memo
+        };
+        var buttons = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            FlowDirection = FlowDirection.RightToLeft,
+            AutoSize = true,
+            Padding = new Padding(0, 6, 0, 0)
+        };
+        var cancel = new Button { Text = "キャンセル", DialogResult = DialogResult.Cancel, AutoSize = true };
+        var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, AutoSize = true };
+        buttons.Controls.AddRange([cancel, ok]);
+        dialog.Controls.AddRange([input, buttons]);
+        dialog.AcceptButton = ok;
+        dialog.CancelButton = cancel;
+        UiTheme.Apply(dialog, _darkMode);
+        if (dialog.ShowDialog(FindForm()) == DialogResult.OK && !_editingLocked && Sound.Memo != input.Text)
+        {
+            Sound.Memo = input.Text;
+            DefinitionChanged?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     private void ShowPlaybackSettings()
@@ -879,32 +920,10 @@ public sealed class SoundCard : UserControl
 
     private void CommitLoopStartInput()
     {
-        if (_editingLocked) { return; }
-        if (!_detailsCreated || string.Equals(_loopStart.Text, _loopDisplayText, StringComparison.Ordinal))
+        if (!_editingLocked && _detailsCreated)
         {
-            return;
+            _ = _loopStart.Value;
         }
-
-        if (decimal.TryParse(
-                _loopStart.Text,
-                NumberStyles.Number,
-                CultureInfo.CurrentCulture,
-                out var typedValue))
-        {
-            var safeValue = Math.Clamp(typedValue, _loopStart.Minimum, _loopStart.Maximum);
-            if (_loopStart.Value != safeValue)
-            {
-                _loopStart.Value = safeValue;
-            }
-            else
-            {
-                _loopSecondsEdited = true;
-                UpdateDefinition();
-            }
-            _loopDisplayText = _loopStart.Text;
-        }
-
-        // Merely playing an existing legacy project must not rewrite sample positions using rounded UI values.
     }
 
     private void CommitGroupChange()
@@ -952,12 +971,11 @@ public sealed class SoundCard : UserControl
             var sampleRate = await ProbeSampleRateAsync(request.Token);
             if (request.IsCancellationRequested || IsDisposed || Sound.Loop.StartSample != samples) { return; }
             _legacyLoopLabel!.Text = $"旧開始位置: {samples} sample";
-            if (_loopStart.Text != _loopDisplayText || sampleRate <= 0) { return; }
+            if (_loopStart.HasUncommittedText || sampleRate <= 0) { return; }
             _updatingPlaybackSettings = true;
             try
             {
                 _loopStart.Value = Math.Clamp((decimal)samples / sampleRate, _loopStart.Minimum, _loopStart.Maximum);
-                _loopDisplayText = _loopStart.Text;
             }
             finally { _updatingPlaybackSettings = false; }
         }
