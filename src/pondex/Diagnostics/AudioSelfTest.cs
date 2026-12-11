@@ -318,6 +318,29 @@ internal static class AudioSelfTest
         }
     }
 
+    internal static void VerifyPackagedDecoders(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        var wavPath = Path.Combine(directory, "startup.wav");
+        WriteSineWave(wavPath);
+        var paths = new[]
+        {
+            wavPath,
+            WriteFixture(directory, "startup.mp3", AudioSelfTestFixtures.Mp3Base64),
+            WriteFixture(directory, "startup.ogg", AudioSelfTestFixtures.OggBase64),
+            WriteFixture(directory, "startup.opus", AudioSelfTestFixtures.OpusBase64)
+        };
+        foreach (var path in paths)
+        {
+            using var decoder = AudioDecoderFactory.Open(path);
+            var buffer = new byte[decoder.WaveFormat.BlockAlign * 256];
+            if (decoder.Read(buffer, 0, buffer.Length) == 0)
+            {
+                throw new InvalidDataException($"音声デコーダーがデータを返しませんでした: {Path.GetFileName(path)}");
+            }
+        }
+    }
+
     private static void WriteSineWave(string path)
     {
         const int sampleRate = 44_100;

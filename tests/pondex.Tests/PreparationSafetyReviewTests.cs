@@ -181,6 +181,124 @@ public sealed class PreparationSafetyReviewTests
         Assert.Equal(0, opens);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EmergencyStop_InvalidatesOutputOpenAndPlayBeforePublishingAudio(bool blockPlay)
+    {
+        using var directory = new TestDirectory();
+        var path = CreateWave(directory);
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Block()
+        {
+            entered.SetResult();
+            if (!release.Wait(TimeSpan.FromSeconds(10))) { throw new TimeoutException(); }
+        }
+
+        var outputs = new List<ReadingOutput>();
+        using var engine = new AudioEngine(new Logger(), (_, provider) =>
+        {
+            var first = outputs.Count == 0;
+            var output = new ReadingOutput(provider, first && blockPlay ? Block : null);
+            outputs.Add(output);
+            if (first && !blockPlay) { Block(); }
+            return output;
+        });
+        var started = new List<Guid>();
+        engine.PlaybackStarted += (_, args) => started.Add(args.SoundId);
+        var old = new SoundDefinition();
+        var peer = new SoundDefinition();
+        var pending = engine.StartProjectPlaybackAsync(old, path, () => path, null, null,
+            exclusivePeers: [peer.Id], immediateSwitch: true, submittedOrder: 10);
+        Task stop;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            stop = engine.RequestEmergencyStopAsync();
+            Assert.False(stop.IsCompleted);
+        }
+        finally { release.Set(); }
+
+        Assert.Equal(PlaybackStartResult.Cancelled, await pending.WaitAsync(TimeSpan.FromSeconds(5)));
+        await stop.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Empty(started);
+        Assert.Empty(engine.GetActiveSoundIds());
+        var retired = Assert.Single(outputs);
+        Assert.All(retired.ReadDuringPlay, sample => Assert.Equal(0f, sample));
+        Assert.All(retired.Read(), sample => Assert.Equal(0f, sample));
+
+        Assert.Equal(PlaybackStartResult.Started,
+            await engine.StartProjectPlaybackAsync(peer, path, () => path, null, null, submittedOrder: 1));
+        Assert.Equal(peer.Id, Assert.Single(started));
+        var current = outputs[1];
+        var handedToDriver = current.Read();
+        Assert.Contains(handedToDriver, sample => sample > 0);
+        await engine.RequestEmergencyStopAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.All(current.Read(), sample => Assert.Equal(0f, sample));
+        Assert.Contains(handedToDriver, sample => sample > 0);
+    }
+
+    [Fact]
+    public async Task EmergencyGate_SilencesAnInFlightReadWithoutChangingOtherBufferSlots()
+    {
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var generation = 0;
+        var input = new BlockingSamples(() =>
+        {
+            entered.SetResult();
+            if (!release.Wait(TimeSpan.FromSeconds(10))) { throw new TimeoutException(); }
+        });
+        var provider = new OutputActivitySampleProvider(input, _ => { }, () => Volatile.Read(ref generation) == 0);
+        var buffer = Enumerable.Repeat(1f, 8).ToArray();
+        var read = Task.Run(() => provider.Read(buffer, 2, 4));
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Volatile.Write(ref generation, 1);
+        }
+        finally { release.Set(); }
+        Assert.Equal(4, await read.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(new[] { 1f, 1f, 0f, 0f, 0f, 0f, 1f, 1f }, buffer);
+    }
+
+    private sealed class BlockingSamples(Action block) : ISampleProvider
+    {
+        public WaveFormat WaveFormat => WaveFormat.CreateIeeeFloatWaveFormat(44100, 2);
+
+        public int Read(float[] buffer, int offset, int count)
+        {
+            block();
+            Array.Fill(buffer, 0.5f, offset, count);
+            return count;
+        }
+    }
+
+    private sealed class ReadingOutput(ISampleProvider provider, Action? beforePlay) : IAudioOutput
+    {
+        public event EventHandler<StoppedEventArgs>? PlaybackStopped { add { } remove { } }
+        public NAudio.Wave.PlaybackState PlaybackState { get; private set; }
+        public float[] ReadDuringPlay { get; private set; } = [];
+
+        public float[] Read()
+        {
+            var buffer = new float[32];
+            provider.Read(buffer, 0, buffer.Length);
+            return buffer;
+        }
+
+        public void Play()
+        {
+            beforePlay?.Invoke();
+            ReadDuringPlay = Read();
+            PlaybackState = NAudio.Wave.PlaybackState.Playing;
+        }
+
+        public void Stop() => PlaybackState = NAudio.Wave.PlaybackState.Stopped;
+        public void Dispose() => Stop();
+    }
+
     private static string CreateWave(TestDirectory directory)
     {
         var path = directory.GetPath("tone.wav");

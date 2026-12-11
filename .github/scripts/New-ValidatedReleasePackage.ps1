@@ -3,6 +3,7 @@
 param(
     [Parameter(Mandatory)][string]$PublishDirectory,
     [Parameter(Mandatory)][string]$ArchivePath,
+    [string]$AssetsPath = "$PSScriptRoot/../../src/pondex/obj/project.assets.json",
     [string]$ExpectedRuntime = ([xml](Get-Content -LiteralPath "$PSScriptRoot/../../Directory.Build.props" -Raw)).Project.PropertyGroup.RuntimeFrameworkVersion
 )
 
@@ -66,6 +67,78 @@ while ($directories.Count -gt 0) {
 foreach ($name in $required) {
     if (-not $sourceFiles.ContainsKey($name)) { throw "Required publish file missing: $name" }
 }
+
+
+$dependencies = Get-Content -LiteralPath $sourceFiles['pondex.deps.json'] -Raw | ConvertFrom-Json
+$targetName = [string]$dependencies.runtimeTarget.name
+if ($targetName -cnotmatch '/win-x64$') { throw 'The application dependency manifest is not for win-x64.' }
+$target = $dependencies.targets.PSObject.Properties[$targetName].Value
+if ($null -eq $target) { throw 'The dependency manifest does not declare the win-x64 target.' }
+$expectedAssets = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+foreach ($library in $target.PSObject.Properties) {
+    foreach ($section in 'runtime', 'native', 'resources', 'runtimeTargets') {
+        foreach ($asset in $library.Value.$section.PSObject.Properties) {
+            $leaf = ($asset.Name -split '/')[-1]
+            if ($leaf -eq '_._') { continue }
+            if ($section -eq 'runtimeTargets' -and $asset.Value.rid -ne 'win-x64') { continue }
+            if ($section -eq 'resources' -or ($section -eq 'runtimeTargets' -and $asset.Value.assetType -eq 'resources')) {
+                $culture = $asset.Value.locale
+                if (-not $culture) { $culture = ($asset.Name -split '/')[-2] }
+                $null = $expectedAssets.Add("$culture/$leaf")
+            }
+            else { $null = $expectedAssets.Add($leaf) }
+        }
+    }
+}
+if ($expectedAssets.Count -eq 0) { throw 'The win-x64 dependency target declares no assets.' }
+
+# WinForms satellites supplied by the SDK are not listed in pondex.deps.json.
+# Resolve them from the restored runtime pack and include only those for the assemblies selected above.
+$restore = Get-Content -LiteralPath $AssetsPath -Raw | ConvertFrom-Json
+$desktopProfiles = @(
+    foreach ($framework in $restore.project.frameworks.PSObject.Properties) {
+        foreach ($reference in $framework.Value.frameworkReferences.PSObject.Properties) {
+            switch ($reference.Name) {
+                'Microsoft.WindowsDesktop.App.WindowsForms' { 'WindowsForms' }
+                'Microsoft.WindowsDesktop.App.WPF' { 'WPF' }
+                'Microsoft.WindowsDesktop.App' { 'WindowsForms'; 'WPF' }
+            }
+        }
+    }
+)
+if ($desktopProfiles.Count -eq 0) { throw 'The restore manifest does not declare the Windows Desktop profile.' }
+$desktopPack = "microsoft.windowsdesktop.app.runtime.win-x64/$ExpectedRuntime/data/RuntimeList.xml"
+$runtimeList = $null
+foreach ($folder in $restore.packageFolders.PSObject.Properties.Name) {
+    $candidate = Join-Path $folder $desktopPack
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+        $runtimeList = [xml](Get-Content -LiteralPath $candidate -Raw)
+        break
+    }
+}
+if ($null -eq $runtimeList) { throw "Restored Windows Desktop runtime pack manifest missing: $desktopPack" }
+foreach ($file in $runtimeList.FileList.File) {
+    if ($file.Type -ne 'Resources' -or
+        ($file.Profile -and -not @($file.Profile -split ';' | Where-Object { $_ -in $desktopProfiles }).Count)) {
+        continue
+    }
+    $leaf = ($file.Path -split '/')[-1]
+    if ($expectedAssets.Contains($leaf.Replace('.resources.dll', '.dll'))) {
+        $null = $expectedAssets.Add("$($file.Culture)/$leaf")
+    }
+}
+foreach ($asset in $expectedAssets) {
+    if (-not $sourceFiles.ContainsKey($asset)) { throw "Missing declared dependency asset: $asset" }
+}
+foreach ($file in $sourceFiles.Keys) {
+    if ($file -cnotin $allowedRootFiles -and -not $expectedAssets.Contains($file)) {
+        throw "Unexpected undeclared publish asset: $file"
+    }
+}
+
+$notice = Get-Content -LiteralPath $sourceFiles['THIRD_PARTY_NOTICES.md'] -Raw -Encoding UTF8
+$expectedNotice = '(?m)^\|\s*\.NET Runtime / Windows Desktop Runtime\s*\|\s*' + [regex]::Escape($ExpectedRuntime) + '\s*\|'
+if ($notice -cnotmatch $expectedNotice) { throw "Third-party notice does not declare .NET runtime $ExpectedRuntime." }
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::CreateFromDirectory($publish.FullName, $pendingArchive, [IO.Compression.CompressionLevel]::Optimal, $false)

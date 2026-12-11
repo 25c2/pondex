@@ -6,15 +6,17 @@ internal sealed class OutputActivitySampleProvider : ISampleProvider
 {
     private readonly ISampleProvider _source;
     private readonly Action<int> _samplesRead;
+    private readonly Func<bool> _canPublish;
     private long _readPosition;
     private int _pendingSamples;
 
     internal long CompletionPosition => Interlocked.Read(ref _readPosition) + Volatile.Read(ref _pendingSamples);
 
-    public OutputActivitySampleProvider(ISampleProvider source, Action<int> samplesRead)
+    public OutputActivitySampleProvider(ISampleProvider source, Action<int> samplesRead, Func<bool> canPublish)
     {
         _source = source;
         _samplesRead = samplesRead;
+        _canPublish = canPublish;
     }
 
     public WaveFormat WaveFormat => _source.WaveFormat;
@@ -24,7 +26,14 @@ internal sealed class OutputActivitySampleProvider : ISampleProvider
         Volatile.Write(ref _pendingSamples, count);
         try
         {
-            var read = _source.Read(buffer, offset, count);
+            var read = _canPublish() ? _source.Read(buffer, offset, count) : 0;
+            // The mixer may have been reading when the request arrived. Buffers already
+            // returned to the driver are outside this gate; this and later reads are not.
+            if (!_canPublish())
+            {
+                Array.Clear(buffer, offset, count);
+                read = count;
+            }
             if (read > 0)
             {
                 Interlocked.Add(ref _readPosition, read);

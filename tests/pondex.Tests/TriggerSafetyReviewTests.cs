@@ -90,6 +90,48 @@ public sealed class TriggerSafetyReviewTests
         Assert.Empty(engine.Tick(Noon, TimeSpan.Zero, false));
     }
 
+    [Theory]
+    [InlineData("condition")]
+    [InlineData("target")]
+    [InlineData("disable-enable")]
+    public void EditedSoundEnd_IgnoresOldCompletionWithoutDroppingUnchangedTrigger(string change)
+    {
+        var engine = new TriggerEngine();
+        var source = Guid.NewGuid();
+        var modified = new TriggerDefinition
+        {
+            TriggerType = change == "condition" ? TriggerType.SoundElapsed : TriggerType.SoundEnded,
+            TargetSoundId = Guid.NewGuid(),
+            Parameters = new TriggerParameters { SourceSoundId = source, Elapsed = TimeSpan.Zero }
+        };
+        var unchanged = new TriggerDefinition
+        {
+            TriggerType = TriggerType.SoundEnded,
+            TargetSoundId = Guid.NewGuid(),
+            Parameters = new TriggerParameters { SourceSoundId = source }
+        };
+        TriggerDefinition[] definitions = [modified, unchanged];
+        engine.SetTriggers(definitions);
+        engine.OnSoundStarted(source);
+        engine.OnSoundEnded(source, true);
+        if (change == "condition") { modified.TriggerType = TriggerType.SoundEnded; }
+        if (change == "target") { modified.TargetSoundId = Guid.NewGuid(); }
+        if (change == "disable-enable")
+        {
+            modified.Enabled = false;
+            engine.SetTriggers(definitions, preserveRuntimeState: true);
+            modified.Enabled = true;
+        }
+        engine.SetTriggers(definitions, preserveRuntimeState: true);
+        engine.SetTriggers(definitions, preserveRuntimeState: true);
+        engine.OnSoundStarted(source);
+        engine.OnSoundEnded(source, true);
+        var fired = engine.Tick(Noon, TimeSpan.Zero);
+        Assert.Single(fired, trigger => trigger.Id == modified.Id);
+        Assert.Equal(2, fired.Count(trigger => trigger.Id == unchanged.Id));
+        Assert.Empty(engine.Tick(Noon.AddSeconds(1), TimeSpan.Zero));
+    }
+
     public static IEnumerable<object[]> DispatchCases() =>
         from operation in DispatchOperations
         from kind in Enum.GetValues<TriggerType>()

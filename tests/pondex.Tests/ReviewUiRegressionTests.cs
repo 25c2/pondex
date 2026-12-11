@@ -16,6 +16,22 @@ namespace pondex.Tests;
 [Collection(WinFormsTestGroup.Name)]
 public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
 {
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 1)]
+    public void SmokeLoop_ReturnsFailureForUiThreadException(bool fail, int expected) => WinFormsTest.Run(() =>
+    {
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException, threadScope: true);
+        using var form = new Form { ShowInTaskbar = false };
+        var errors = new List<Exception>();
+        var result = Program.RunSmokeLoop(form, () =>
+        {
+            if (fail) { throw new InvalidOperationException("simulated UI exception"); }
+        }, form.Close, errors.Add);
+        Assert.Equal(expected, result);
+        Assert.Equal(fail ? 1 : 0, errors.Count);
+    });
+
     private static readonly bool[] ResizeMeasurementOrder = [true, false, false, true, true, false];
     private static readonly bool[] LargeResizeMeasurementOrder = [true, false];
     private static readonly AudioDeviceSnapshot Initial = new(
@@ -536,6 +552,65 @@ public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
         Assert.Null(await confirmation);
         Assert.False(store.Load(logger).FileExists);
         Assert.Empty(engine.GetActiveSoundIds());
+        form.CloseWithoutSavePromptForSmokeTest();
+    });
+
+    [Theory]
+    [InlineData("key")]
+    [InlineData("all-button")]
+    [InlineData("individual")]
+    public void StopWhileDriverBusy_CancelsPendingCueAndPreservesFade(string transport) => WinFormsTest.Run(() =>
+    {
+        using var directory = new TestDirectory();
+        using var manager = new ProjectManager(new ProjectSerializer());
+        var path = CreateWave(directory);
+        var sound = manager.AddSound(path);
+        sound.FadeOut = new FadeSettings { Enabled = true, Value = 3 };
+        manager.Current.Settings.FadeOutOnStop = true;
+        manager.Current.Settings.FadeOutOnStopAll = true;
+        using var release = new ManualResetEventSlim();
+        using var entered = new ManualResetEventSlim();
+        using var engine = new AudioEngine(new Logger(), (_, _) => new Output());
+        using var form = CreateForm(manager, engine, new TriggerEngine(), () => Initial, directory.Path);
+        Initialize(form);
+        Pump(engine.PlayAsync(sound, path));
+        Assert.Equal(pondex.Audio.PlaybackState.Playing, engine.GetState(sound.Id));
+        var version = Field("_outputConfigurationVersion").GetValue(form);
+        var driver = (Task)Method("RunOutputDriverAsync").Invoke(form, [(Action)(() =>
+        {
+            entered.Set();
+            if (!release.Wait(TimeSpan.FromSeconds(8))) { throw new TimeoutException(); }
+        }), version])!;
+        Task stop;
+        Task<PlaybackStartResult> cue;
+        try
+        {
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+            cue = (Task<PlaybackStartResult>)Method("PlaySoundAsync").Invoke(form, [sound.Id])!;
+            Assert.False(cue.IsCompleted);
+            switch (transport)
+            {
+                case "key":
+                    Assert.Equal(true, Method("HandleWindowShortcut").Invoke(form, [Keys.Control | Keys.R, true, false]));
+                    break;
+                case "all-button":
+                    ((Button)Field("_stopAllButton").GetValue(form)!).PerformClick();
+                    break;
+                default:
+                    Method("StopSound").Invoke(form, [sound.Id, false]);
+                    break;
+            }
+            stop = (Task)Field("_outputDriverTask").GetValue(form)!;
+            Assert.NotSame(driver, stop);
+            Assert.False(stop.IsCompleted);
+        }
+        finally { release.Set(); }
+
+        Pump(driver);
+        Pump(stop);
+        Pump(cue);
+        Assert.Equal(PlaybackStartResult.Cancelled, cue.Result);
+        Assert.Equal(pondex.Audio.PlaybackState.Fading, engine.GetState(sound.Id));
         form.CloseWithoutSavePromptForSmokeTest();
     });
 

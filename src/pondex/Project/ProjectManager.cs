@@ -148,6 +148,7 @@ public sealed class ProjectManager : IDisposable
             ProjectModel current;
             ProjectModel snapshot;
             string currentPath;
+            string? protectedSource;
             long stateVersion;
             lock (_stateLock)
             {
@@ -155,13 +156,14 @@ public sealed class ProjectManager : IDisposable
                 currentPath = _currentPath
                     ?? throw new InvalidOperationException("保存先が未設定です。Save Asを使用してください。");
                 EnsureSafeSavePath(currentPath);
+                protectedSource = _protectedSourcePath;
                 stateVersion = _stateVersion;
                 using (timing?.Measure("snapshot")) { snapshot = _serializer.CreateSnapshot(current); }
             }
 
             LastSaveResult = null;
             var destination = new ProjectSaveDestination(currentPath, current.FileRevision);
-            LastSaveResult = await SaveWithRevisionAsync(destination, snapshot, timing, cancellationToken).ConfigureAwait(true);
+            LastSaveResult = await SaveWithRevisionAsync(destination, snapshot, timing, protectedSource, cancellationToken).ConfigureAwait(true);
 
             var changed = false;
             lock (_stateLock)
@@ -213,11 +215,13 @@ public sealed class ProjectManager : IDisposable
             long stateVersion;
             Dictionary<Guid, string> approvedPaths;
             string? revision;
+            string? protectedSource;
             lock (_stateLock)
             {
                 current = _current;
                 approvedPaths = new Dictionary<Guid, string>(current.ApprovedSoundPaths);
                 revision = current.FileRevision;
+                protectedSource = _protectedSourcePath;
                 oldPath = _currentPath;
                 stateVersion = _stateVersion;
                 using (timing?.Measure("snapshot")) { snapshot = _serializer.CreateSnapshot(current); }
@@ -251,7 +255,7 @@ public sealed class ProjectManager : IDisposable
             {
                 throw new IOException("別のウィンドウまたはアプリがプロジェクトを変更しました。変更を残すには別の名前で保存してください。");
             }
-            LastSaveResult = await SaveWithRevisionAsync(destination, snapshot, timing, cancellationToken).ConfigureAwait(true);
+            LastSaveResult = await SaveWithRevisionAsync(destination, snapshot, timing, protectedSource, cancellationToken).ConfigureAwait(true);
 
             var changed = false;
             lock (_stateLock)
@@ -289,7 +293,7 @@ public sealed class ProjectManager : IDisposable
     }
 
     private Task<ProjectSaveResult> SaveWithRevisionAsync(ProjectSaveDestination destination, ProjectModel snapshot,
-        OperationTiming? timing, CancellationToken cancellationToken) => Task.Run(() =>
+        OperationTiming? timing, string? protectedSource, CancellationToken cancellationToken) => Task.Run(() =>
     {
         var path = destination.Path;
         // Use the canonical destination so separate instances cannot both pass
@@ -315,7 +319,7 @@ public sealed class ProjectManager : IDisposable
                 catch (AbandonedMutexException) { acquired = true; }
             }
             if (!acquired) { throw new IOException("別のウィンドウが保存中です。時間をおいてやり直してください。"); }
-            return _serializer.SaveAsync(path, snapshot, timing, cancellationToken, destination).GetAwaiter().GetResult();
+            return _serializer.SaveAsync(path, snapshot, timing, cancellationToken, destination, protectedSource).GetAwaiter().GetResult();
         }
         finally
         {

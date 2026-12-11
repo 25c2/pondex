@@ -1873,6 +1873,12 @@ public sealed class MainForm : Form
         {
             await _outputConfigurationTask;
             await _resumeOutputCheck;
+            await WaitForOutputDriverAsync();
+        }
+        if (!IsCurrent())
+        {
+            SetOutcome("superseded_before_prepare");
+            return PlaybackStartResult.Cancelled;
         }
         using (timing?.Measure("output_probe"))
         {
@@ -2005,26 +2011,84 @@ public sealed class MainForm : Form
 
     private void StopSound(Guid soundId, bool immediately = false)
     {
-        if (_manualEmergencyStopping || OutputDriverBusy) { return; }
+        if (_manualEmergencyStopping) { return; }
         _uiPlayVersions[soundId] = _uiPlayVersions.GetValueOrDefault(soundId) + 1;
-        if (immediately) { _audioEngine.StopImmediately(soundId); }
-        else { _audioEngine.Stop(soundId); }
+        void Stop()
+        {
+            if (immediately) { _audioEngine.StopImmediately(soundId); }
+            else { _audioEngine.Stop(soundId); }
+        }
+
+        if (OutputDriverBusy)
+        {
+            CompletePlaybackDisplay(soundId, PlaybackState.Stopped);
+            QueueStopAfterDriver(Stop);
+            return;
+        }
+        Stop();
         if (_pendingPlayback.ContainsKey(soundId)) { CompletePlaybackDisplay(soundId, _audioEngine.GetState(soundId)); }
     }
 
     private void StopAll(bool useConfiguredFade = true)
     {
-        if (_manualEmergencyStopping || OutputDriverBusy) { return; }
+        if (_manualEmergencyStopping) { return; }
         if (_diagnosticCancellation is not null)
         {
             StopForEmergency(invalidateConfiguration: false);
             return;
         }
-        InvalidatePendingPlayback();
+        var busy = OutputDriverBusy;
+        InvalidatePendingPlayback(readEngineState: !busy);
         var useFadeOut = useConfiguredFade && _projectManager.Current.Settings.FadeOutOnStopAll;
-        _audioEngine.StopAll(useFadeOut);
-        SetStatus(useFadeOut ? "全停止・フェード" : "全停止", false,
+        void ReportStopped() => SetStatus(useFadeOut ? "全停止・フェード" : "全停止", false,
             useFadeOut ? "Fade Out設定のある音源はフェード後に停止します。" : "すべての音源を即時停止しました。");
+
+        if (busy)
+        {
+            QueueStopAfterDriver(() => _audioEngine.StopAll(useFadeOut), ReportStopped);
+            return;
+        }
+        _audioEngine.StopAll(useFadeOut);
+        ReportStopped();
+    }
+
+    private async void QueueStopAfterDriver(Action stop, Action? completed = null)
+    {
+        var pending = _outputDriverTask;
+        var soundIds = _soundCards.Keys.ToArray();
+        var stopping = Task.Run(async () =>
+        {
+            try { await pending.ConfigureAwait(false); }
+            catch { /* The initiating operation reports its own error. */ }
+            stop();
+            return soundIds.ToDictionary(id => id, _audioEngine.GetState);
+        });
+        _outputDriverTask = stopping;
+        SetStatus("音声出力の処理後に停止します。", false);
+        try
+        {
+            var states = await stopping;
+            if (!IsDisposed && !Disposing && !_manualEmergencyStopping && ReferenceEquals(_outputDriverTask, stopping))
+            {
+                foreach (var (soundId, state) in states)
+                {
+                    if (!_pendingPlayback.ContainsKey(soundId) && _soundCards.TryGetValue(soundId, out var card))
+                    {
+                        card.UpdateState(_projectManager.Current.MissingSoundIds.Contains(soundId) ? PlaybackState.Missing : state);
+                    }
+                }
+                completed?.Invoke();
+            }
+        }
+        catch (Exception exception)
+        {
+            _logger.Error("保留していた停止を実行できませんでした。", exception);
+            if (!IsDisposed && !Disposing) { SetStatus("音声を停止できませんでした。", true); }
+        }
+        finally
+        {
+            if (!IsDisposed && !Disposing && ReferenceEquals(_outputDriverTask, stopping)) { ApplyEditingLock(); }
+        }
     }
 
     private void ToggleMasterMute()
@@ -2806,11 +2870,21 @@ public sealed class MainForm : Form
         }
     }
 
+    private async Task WaitForOutputDriverAsync()
+    {
+        Task pending;
+        do
+        {
+            pending = _outputDriverTask;
+            try { await pending; }
+            catch { /* The initiating operation reports its own error. */ }
+        }
+        while (!ReferenceEquals(pending, _outputDriverTask));
+    }
+
     private async Task RunOutputDriverAsync(Action operation, long version)
     {
-        var pending = _outputDriverTask;
-        try { await pending; }
-        catch { /* The initiating operation reports its own error. */ }
+        await WaitForOutputDriverAsync();
         if (IsDisposed || Disposing || _manualEmergencyStopping || _systemSuspended || version != _outputConfigurationVersion) { return; }
         _outputDriverTask = Task.Run(() =>
         {

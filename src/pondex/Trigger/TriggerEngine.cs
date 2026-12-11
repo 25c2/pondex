@@ -7,6 +7,7 @@ public sealed class TriggerEngine
     private readonly object _sync = new();
     private readonly Dictionary<Guid, SoundClock> _soundStarted = [];
     private readonly Dictionary<Guid, int> _soundEndedSinceTick = [];
+    private readonly Dictionary<Guid, int> _soundEndsBeforeEdit = [];
     private readonly Dictionary<Guid, List<SoundClock>> _finishedClocks = [];
     private readonly HashSet<Guid> _latchedTriggers = [];
     private readonly Dictionary<Guid, (DateOnly Date, TimeOnly Target)> _lastClockFire = [];
@@ -54,6 +55,7 @@ public sealed class TriggerEngine
     {
         _soundStarted.Clear();
         _soundEndedSinceTick.Clear();
+        _soundEndsBeforeEdit.Clear();
         _finishedClocks.Clear();
     }
 
@@ -141,9 +143,17 @@ public sealed class TriggerEngine
             var timestamp = _timeProvider.GetTimestamp();
             foreach (var trigger in _triggers.Where(trigger => trigger.Enabled))
             {
-                if (!before.TryGetValue(trigger.Id, out var old)
-                    || (old.TriggerType == trigger.TriggerType && old.Parameters.Elapsed == trigger.Parameters.Elapsed
-                        && old.Parameters.SourceSoundId == trigger.Parameters.SourceSoundId)) { continue; }
+                before.TryGetValue(trigger.Id, out var old);
+                if (trigger.TriggerType == TriggerType.SoundEnded && trigger.Parameters.SourceSoundId is { } endSource
+                    && (old is null || !old.Enabled || old.TriggerType != trigger.TriggerType
+                        || old.Parameters.SourceSoundId != endSource || old.Action != trigger.Action
+                        || old.TargetSoundId != trigger.TargetSoundId
+                        || !string.Equals(old.TargetGroup, trigger.TargetGroup, StringComparison.OrdinalIgnoreCase)))
+                {
+                    _soundEndsBeforeEdit[trigger.Id] = _soundEndedSinceTick.GetValueOrDefault(endSource);
+                }
+                if (old is null || (old.TriggerType == trigger.TriggerType && old.Parameters.Elapsed == trigger.Parameters.Elapsed
+                    && old.Parameters.SourceSoundId == trigger.Parameters.SourceSoundId)) { continue; }
 
                 _latchedTriggers.Remove(trigger.Id);
                 foreach (var clock in _soundStarted.Values) { clock.Fired.Remove(trigger.Id); }
@@ -286,6 +296,7 @@ public sealed class TriggerEngine
             }
 
             _soundEndedSinceTick.Clear();
+            _soundEndsBeforeEdit.Clear();
             _finishedClocks.Clear();
             originalResults = fired.Select(trigger => _originals[trigger]).ToArray();
             _lastTickNow = now;
@@ -309,7 +320,10 @@ public sealed class TriggerEngine
     private int CountSoundOccurrences(TriggerDefinition trigger)
     {
         if (trigger.Parameters.SourceSoundId is not { } source) { return 0; }
-        if (trigger.TriggerType == TriggerType.SoundEnded) { return _soundEndedSinceTick.GetValueOrDefault(source); }
+        if (trigger.TriggerType == TriggerType.SoundEnded)
+        {
+            return Math.Max(0, _soundEndedSinceTick.GetValueOrDefault(source) - _soundEndsBeforeEdit.GetValueOrDefault(trigger.Id));
+        }
         if (trigger.Parameters.Elapsed is not { } target) { return 0; }
 
         var count = _finishedClocks.TryGetValue(source, out var finished)

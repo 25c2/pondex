@@ -14,12 +14,13 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        var smokeTest = args.Contains("--smoke-test", StringComparer.OrdinalIgnoreCase);
+        if (smokeTest) { Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException, threadScope: true); }
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.SetDefaultFont(UiTheme.CreateFont(10F));
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
 
-        var smokeTest = args.Contains("--smoke-test", StringComparer.OrdinalIgnoreCase);
         var localApplicationData = smokeTest
             ? Path.Combine(AppContext.BaseDirectory, "SmokeTest")
             : Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -32,18 +33,18 @@ internal static class Program
             uiPreferences.UseLocalLogs ? Path.Combine(userDirectory, "Logs") : null);
         logger.Info($"pondexを起動しました。ログ: {logger.CurrentLogPath}");
 
-        Application.ThreadException += (_, eventArgs) =>
+        if (!smokeTest)
         {
-            logger.Error("UIスレッドで未処理例外が発生しました。", eventArgs.Exception);
-            if (!smokeTest)
+            Application.ThreadException += (_, eventArgs) =>
             {
+                logger.Error("UIスレッドで未処理例外が発生しました。", eventArgs.Exception);
                 MessageBox.Show(
                     $"予期しないエラーが発生しました。操作を続行できる場合があります。\n\n{eventArgs.Exception.Message}",
                     "pondex",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error);
-            }
-        };
+            };
+        }
         AppDomain.CurrentDomain.UnhandledException += (_, eventArgs) =>
         {
             logger.Error("重大な未処理例外が発生しました。", eventArgs.ExceptionObject as Exception);
@@ -125,7 +126,9 @@ internal static class Program
             }
             if (smokeTest)
             {
-                mainForm.Shown += (_, _) => mainForm.BeginInvoke(mainForm.CloseWithoutSavePromptForSmokeTest);
+                return RunSmokeLoop(mainForm, () => AudioSelfTest.VerifyPackagedDecoders(localApplicationData),
+                    mainForm.CloseWithoutSavePromptForSmokeTest,
+                    exception => logger.Error("smoke-test中にUI例外が発生しました。", exception));
             }
 
             Application.Run(mainForm);
@@ -153,6 +156,31 @@ internal static class Program
             logger.Info("pondexを終了しました。");
             logger.DisposeAsync().AsTask().GetAwaiter().GetResult();
         }
+    }
+
+    internal static int RunSmokeLoop(Form form, Action verifyStartup, Action close, Action<Exception> reportError)
+    {
+        var completed = false;
+        var failed = false;
+        ThreadExceptionEventHandler handler = (_, args) =>
+        {
+            failed = true;
+            reportError(args.Exception);
+            Application.ExitThread();
+        };
+        Application.ThreadException += handler;
+        try
+        {
+            form.Shown += (_, _) => form.BeginInvoke(() =>
+            {
+                verifyStartup();
+                close();
+                completed = true;
+            });
+            Application.Run(form);
+            return completed && !failed ? 0 : 1;
+        }
+        finally { Application.ThreadException -= handler; }
     }
 
     private static string? GetDiagnosticOutputId(OutputDevicePreferences? preferences, FileLogger logger)

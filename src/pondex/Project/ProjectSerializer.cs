@@ -103,7 +103,7 @@ public sealed class ProjectSerializer
         SaveAsync(path, model, null, cancellationToken);
 
     internal async Task<ProjectSaveResult> SaveAsync(string path, ProjectModel model, OperationTiming? timing,
-        CancellationToken cancellationToken, ProjectSaveDestination? destination = null)
+        CancellationToken cancellationToken, ProjectSaveDestination? destination = null, string? protectedSource = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(model);
@@ -166,10 +166,22 @@ public sealed class ProjectSerializer
 
             if (destination is { } confirmed ? confirmed.Revision is not null : File.Exists(fullPath))
             {
+                var keepRecoverySource = protectedSource is not null
+                    && (string.Equals(fullPath, protectedSource, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(ProjectPath.GetSafeFullPath(backupPath, "バックアップ先"), protectedSource,
+                            StringComparison.OrdinalIgnoreCase));
+                if (string.Equals(fullPath, protectedSource, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException("復旧元のファイルには上書きできません。");
+                }
                 if (timing is not null) { timing.Destination = "replace"; }
                 using (timing?.Measure("commit"))
                 {
-                    File.Replace(tempPath, fullPath, temporaryBackupPath, ignoreMetadataErrors: true);
+                    File.Replace(tempPath, fullPath, keepRecoverySource ? null : temporaryBackupPath, ignoreMetadataErrors: true);
+                }
+                if (keepRecoverySource)
+                {
+                    return new ProjectSaveResult { FileRevision = Convert.ToHexString(SHA256.HashData(bytes)) };
                 }
                 // The project is committed. A failed backup rotation must not turn this into a failed save.
                 // Rename rather than copy/delete so an existing backup survives a failed rotation.

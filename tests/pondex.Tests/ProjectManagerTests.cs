@@ -5,6 +5,32 @@ namespace pondex.Tests;
 public sealed class ProjectManagerTests
 {
     [Fact]
+    public async Task RecoverySaveToOriginalName_PreservesBackupHashOnConflictAndSuccess()
+    {
+        using var directory = new TestDirectory();
+        var path = directory.GetPath("show.pondex");
+        var backup = path + ".bak";
+        var serializer = new ProjectSerializer();
+        await serializer.SaveAsync(backup, new ProjectModel { Project = new ProjectMetadata { Name = "復旧" } });
+        await File.WriteAllTextAsync(path, "broken");
+        byte[] BackupHash() => System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(backup));
+        var original = BackupHash();
+        using var manager = new ProjectManager(serializer);
+        Assert.True(await manager.OpenAsync(backup));
+
+        var destination = await ProjectSaveDestination.CaptureAsync(path, CancellationToken.None);
+        await File.WriteAllTextAsync(path, "different broken version");
+        await Assert.ThrowsAsync<IOException>(() => manager.SaveAsAsync(destination, null));
+        Assert.Equal(original, BackupHash());
+
+        await manager.SaveAsAsync(Path.Combine(Path.GetDirectoryName(path)!, ".", "show.pondex"));
+        Assert.Equal("復旧", (await serializer.LoadAsync(path)).Project.Name);
+        Assert.Equal(original, BackupHash());
+        await manager.SaveAsync();
+        Assert.Equal(original, BackupHash());
+    }
+
+    [Fact]
     public async Task OpeningBackupProtectsSourceAndCanSaveRecoveredProject()
     {
         using var directory = new TestDirectory();
