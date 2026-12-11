@@ -189,10 +189,10 @@ public sealed class PreparationSafetyReviewTests
         using var directory = new TestDirectory();
         var path = CreateWave(directory);
         using var release = new ManualResetEventSlim();
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var entered = new ManualResetEventSlim();
         void Block()
         {
-            entered.SetResult();
+            entered.Set();
             if (!release.Wait(TimeSpan.FromSeconds(10))) { throw new TimeoutException(); }
         }
 
@@ -209,16 +209,23 @@ public sealed class PreparationSafetyReviewTests
         engine.PlaybackStarted += (_, args) => started.Add(args.SoundId);
         var old = new SoundDefinition();
         var peer = new SoundDefinition();
+        // The driver can block before the playback call even returns. A dedicated
+        // stop requester keeps the handoff independent of the test's continuation.
+        var stopRequested = Task.Factory.StartNew(() =>
+        {
+            try
+            {
+                Assert.True(entered.Wait(TimeSpan.FromSeconds(5)), "The fake driver did not enter the blocking call.");
+                var stopping = engine.RequestEmergencyStopAsync();
+                Assert.False(stopping.IsCompleted);
+                return stopping;
+            }
+            finally { release.Set(); }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
         var pending = engine.StartProjectPlaybackAsync(old, path, () => path, null, null,
             exclusivePeers: [peer.Id], immediateSwitch: true, submittedOrder: 10);
-        Task stop;
-        try
-        {
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            stop = engine.RequestEmergencyStopAsync();
-            Assert.False(stop.IsCompleted);
-        }
-        finally { release.Set(); }
+        var stop = await stopRequested.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Equal(PlaybackStartResult.Cancelled, await pending.WaitAsync(TimeSpan.FromSeconds(5)));
         await stop.WaitAsync(TimeSpan.FromSeconds(5));
