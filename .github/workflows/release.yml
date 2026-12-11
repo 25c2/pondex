@@ -33,7 +33,7 @@ jobs:
       - name: Setup .NET 10
         uses: actions/setup-dotnet@d4c94342e560b34958eacfc5d055d21461ed1c5d # v5.0.0
         with:
-          dotnet-version: 10.0.404
+          global-json-file: global.json
 
       - name: Validate release tag
         shell: pwsh
@@ -58,7 +58,7 @@ jobs:
         run: dotnet restore pondex.sln --configfile NuGet.Config --locked-mode
 
       - name: Audit dependencies
-        run: dotnet list pondex.sln package --vulnerable --include-transitive --configfile NuGet.Config
+        run: dotnet list pondex.sln package --vulnerable --include-transitive --configfile NuGet.Config --no-restore
 
       - name: Verify formatting
         run: dotnet format pondex.sln --verify-no-changes --no-restore
@@ -67,7 +67,7 @@ jobs:
         run: dotnet build pondex.sln --configuration Release --no-restore
 
       - name: Test
-        run: dotnet test pondex.sln --configuration Release --no-build --no-restore
+        run: dotnet test pondex.sln --configuration Release --no-build --no-restore --logger "trx;LogFileName=tests.trx" --results-directory artifacts/TestResults
 
       - name: Publish Windows x64
         shell: pwsh
@@ -79,37 +79,11 @@ jobs:
             exit $LASTEXITCODE
           }
 
-      - name: Smoke test published app
+      - name: Package and smoke-test extracted Windows x64 release
         shell: pwsh
         run: |
-          $publishDirectory = "artifacts/pondex-win-x64"
-          $executable = Join-Path $publishDirectory "pondex.exe"
-          $process = Start-Process -FilePath $executable -ArgumentList "--smoke-test" -WindowStyle Hidden -PassThru -Wait
-          if ($process.ExitCode -ne 0) {
-            throw "公開用アプリの起動確認に失敗しました。終了コード: $($process.ExitCode)"
-          }
-
-          $smokeLogs = Join-Path $publishDirectory "Logs"
-          if (Test-Path -LiteralPath $smokeLogs) {
-            Remove-Item -LiteralPath $smokeLogs -Recurse -Force
-          }
-
-      - name: Package release
-        shell: pwsh
-        run: |
-          $artifactRoot = "artifacts"
-          $publishDirectory = Join-Path $artifactRoot "pondex-win-x64"
-          $archiveName = "pondex-v$env:RELEASE_VERSION-win-x64.zip"
-          $archive = Join-Path $artifactRoot $archiveName
-          $publishContents = Join-Path $publishDirectory "*"
-          Compress-Archive -Path $publishContents -DestinationPath $archive -CompressionLevel Optimal
-
-          $checksumName = "$archiveName.sha256"
-          $checksum = Join-Path $artifactRoot $checksumName
-          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          $checksumText = "$hash *$archiveName`n"
-          $encoding = [Text.UTF8Encoding]::new($false)
-          [IO.File]::WriteAllText($checksum, $checksumText, $encoding)
+          $archive = "artifacts/pondex-v$env:RELEASE_VERSION-win-x64.zip"
+          & ./.github/scripts/New-ValidatedReleasePackage.ps1 -PublishDirectory "artifacts/pondex-win-x64" -ArchivePath $archive
 
       - name: Upload validated ZIP and checksum
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -118,6 +92,8 @@ jobs:
           path: |
             artifacts/*.zip
             artifacts/*.sha256
+            artifacts/*.zip.inventory.tsv
+            artifacts/TestResults/*.trx
           if-no-files-found: error
           compression-level: 0
 

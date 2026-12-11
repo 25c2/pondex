@@ -64,6 +64,15 @@ public sealed class ProjectSerializer
                 model.FileRevision = Convert.ToHexString(SHA256.HashData(bytes));
             }
             ValidateAndNormalize(model);
+            var rules = new TriggerEnableRules(model.Sounds);
+            var cyclicTriggers = model.Triggers
+                .Where(trigger => trigger.Enabled && rules.PlaybackCycleProblem(trigger, model.Triggers) is not null)
+                .ToArray();
+            foreach (var trigger in cyclicTriggers)
+            {
+                trigger.Enabled = false;
+                model.LoadWarnings.Add($"イベント「{trigger.Memo}」の再生条件が循環するため、無効にしました。");
+            }
             foreach (var sound in model.Sounds)
             {
                 cancellationToken.ThrowIfCancellationRequested();

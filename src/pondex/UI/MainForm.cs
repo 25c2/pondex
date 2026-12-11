@@ -31,7 +31,7 @@ public sealed class MainForm : Form
     private readonly ShortcutDispatcher _backgroundShortcutDispatcher;
     private readonly ShortcutMessageFilter _messageFilter;
     private readonly System.Windows.Forms.Timer _clockTimer;
-    private readonly FlowLayoutPanel _soundList;
+    private readonly ThemedFlowLayoutPanel _soundList;
     private readonly TriggerPanel _triggerPanel;
     private readonly TabControl _tabs;
     private readonly Label _projectLabel;
@@ -54,6 +54,7 @@ public sealed class MainForm : Form
     private bool _applyingProjectSettings;
     private bool _cleanupCompleted;
     private bool _darkMode;
+    private bool _displayThemeApplied;
     private bool _statusIsError;
     private bool _loggingFailureShown;
     private bool _projectOperationInProgress;
@@ -151,6 +152,7 @@ public sealed class MainForm : Form
             ColumnCount = 1,
             RowCount = 5
         };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 104));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 9));
@@ -1614,7 +1616,7 @@ public sealed class MainForm : Form
                 }
             }
         }
-        finally { if (!_soundList.IsDisposed) { _soundList.ResumeLayout(performLayout: true); } }
+        finally { if (!_soundList.IsDisposed) { _soundList.ResumeCardLayout(cards); } }
     }
 
     private void ShowMissingSounds()
@@ -2271,6 +2273,8 @@ public sealed class MainForm : Form
             _projectManager.MarkDirty(shortcutBindingsChanged: false);
         }
 
+        await ApplyDisplayThemeAsync(settings.DarkMode, openingProject);
+        if (IsDisposed || Disposing || !ReferenceEquals(openingProject, _projectManager.Current)) { return; }
         ApplyProjectSettingsCore(allowOutputRebind: false);
         await ResizeSoundCards();
         if (outputSelectionFailed) { SetStatus("出力先を確定できません。接続を確認して選び直してください。", true); }
@@ -2366,7 +2370,7 @@ public sealed class MainForm : Form
             var moveAll = new TaskDialogButton("関連設定も移す");
             var moveSound = new TaskDialogButton("音源だけ移す");
             var cancel = TaskDialogButton.Cancel;
-            var result = TaskDialog.ShowDialog(this, new TaskDialogPage
+            var result = ShowTaskDialog(new TaskDialogPage
             {
                 Caption = "既存グループへの移動",
                 Heading = $"「{currentGroup}」は{destinationCount + 1}音源になります。",
@@ -2605,7 +2609,10 @@ public sealed class MainForm : Form
             themeColor = Color.FromArgb(36, 40, 44);
         }
 
-        ApplyDisplayTheme(settings.DarkMode);
+        if (ApplyDisplayTheme(settings.DarkMode))
+        {
+            foreach (var card in _soundCards.Values) { card.ApplyDarkMode(settings.DarkMode); }
+        }
         ApplyHeaderContrast(themeColor);
 
         UpdateProjectHeader();
@@ -3404,6 +3411,28 @@ public sealed class MainForm : Form
         }
     }
 
+    internal TaskDialogButton ShowTaskDialog(TaskDialogPage page) =>
+        WithPlaybackAdjustmentsDisabled(() => TaskDialog.ShowDialog(this, page));
+
+    internal T WithPlaybackAdjustmentsDisabled<T>(Func<T> show)
+    {
+        // A native task dialog disables its Win32 owner, not other top-level windows.
+        var enabledAdjustments = Application.OpenForms.OfType<PlaybackSettingsDialog>()
+            .Where(dialog => dialog.ShortcutHost == this && dialog.Enabled).ToArray();
+        try
+        {
+            foreach (var dialog in enabledAdjustments) { dialog.Enabled = false; }
+            return show();
+        }
+        finally
+        {
+            foreach (var dialog in enabledAdjustments)
+            {
+                if (!dialog.IsDisposed) { dialog.Enabled = true; }
+            }
+        }
+    }
+
     private void ShowLogLocation()
     {
         if (_uiPreferences is null) { return; }
@@ -3413,7 +3442,7 @@ public sealed class MainForm : Form
         var next = nextLocal ? "ローカル（このPC）" : "ポータブル（通常は実行フォルダ）";
         var change = new TaskDialogButton(nextLocal ? "ポータブルに変更" : "このPCに変更");
         var cancel = TaskDialogButton.Cancel;
-        var answer = TaskDialog.ShowDialog(this, new TaskDialogPage
+        var answer = ShowTaskDialog(new TaskDialogPage
         {
             Caption = "ログの保存先",
             Heading = $"次回起動時の保存先　{next}",
@@ -3449,23 +3478,44 @@ public sealed class MainForm : Form
         dialog.ShowDialog(this);
     }
 
-    private void ApplyDisplayTheme(bool darkMode)
+    private async Task ApplyDisplayThemeAsync(bool darkMode, ProjectModel project)
     {
+        if (_displayThemeApplied && _darkMode == darkMode) { return; }
+        var cards = _soundCards.Values.ToArray();
+        _soundList.SuspendLayout();
+        try
+        {
+            ApplyDisplayTheme(darkMode);
+            var slice = Stopwatch.GetTimestamp();
+            foreach (var card in cards)
+            {
+                if (IsDisposed || Disposing || !ReferenceEquals(project, _projectManager.Current) || _darkMode != darkMode) { return; }
+                if (!card.IsDisposed) { card.ApplyDarkMode(darkMode); }
+                if (Stopwatch.GetElapsedTime(slice).TotalMilliseconds >= 20)
+                {
+                    await Task.Delay(1);
+                    slice = Stopwatch.GetTimestamp();
+                }
+            }
+        }
+        finally { if (!_soundList.IsDisposed) { _soundList.ResumeCardLayout(cards); } }
+    }
+
+    private bool ApplyDisplayTheme(bool darkMode)
+    {
+        if (_displayThemeApplied && _darkMode == darkMode) { return false; }
+        _displayThemeApplied = true;
         _darkMode = darkMode;
         _headerGrip.BackColor = darkMode ? Color.FromArgb(39, 43, 47) : SystemColors.ControlLight;
         _headerGrip.ForeColor = darkMode ? Color.Silver : SystemColors.ControlDarkDark;
         UiTheme.ConfigureApplicationColors(darkMode);
-        UiTheme.Apply(this, darkMode);
+        UiTheme.Apply(this, darkMode, includeSoundCards: false);
         _triggerPanel.ApplyDarkMode(darkMode);
-        foreach (var card in _soundCards.Values)
-        {
-            card.ApplyDarkMode(darkMode);
-        }
-
         UpdateMuteAppearance(_masterMute);
         _tabs.Invalidate();
         var statusText = _statusLabel.Text ?? string.Empty;
         SetStatus(statusText, _statusIsError, _statusLabel.ToolTipText);
+        return true;
     }
 
     private static void UpdateMuteAppearance(CheckBox mute)

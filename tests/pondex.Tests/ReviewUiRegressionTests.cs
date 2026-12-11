@@ -757,7 +757,186 @@ public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
             clock.Stop();
         }
         form.CloseWithoutSavePromptForSmokeTest();
-    }, timeout: TimeSpan.FromMinutes(2));
+        // The 500-card case also runs a synchronous, quadratic reference benchmark.
+    }, timeout: TimeSpan.FromMinutes(count == ProjectLimits.MaxSounds ? 3 : 2));
+
+    [Theory]
+    [InlineData(50)]
+    [InlineData(200)]
+    [InlineData(500)]
+    public void SettingsDialog_KeepsPlaybackAndEventsRunningAtScale(int count) => WinFormsTest.RunAsync(async () =>
+    {
+        using var directory = new TestDirectory();
+        using var manager = new ProjectManager(new ProjectSerializer());
+        var path = CreateWave(directory);
+        manager.Current.Sounds.AddRange(Enumerable.Range(0, count).Select(i => new SoundDefinition
+        {
+            Name = $"Sound {i}",
+            File = path,
+            Loop = new() { Enabled = i == 0 }
+        }));
+        var loop = manager.Current.Sounds[0];
+        var cue = manager.Current.Sounds[1];
+        var eventTime = TimeSpan.FromMilliseconds(300);
+        const double heartbeatTargetMs = 1000;
+        // Keep at least three seconds of margin to the production watchdog.
+        const double heartbeatLimitMs = 2000;
+        manager.Current.Triggers.Add(new TriggerDefinition
+        {
+            Enabled = true,
+            Action = TriggerAction.Play,
+            TriggerType = TriggerType.StopwatchElapsed,
+            TargetSoundId = cue.Id,
+            Parameters = new() { Elapsed = eventTime }
+        });
+        ISampleProvider? mixer = null;
+        using var engine = new AudioEngine(new Logger(), (_, input) => { mixer = input; return new Output(); });
+        var triggers = new TriggerEngine();
+        using var form = CreateForm(manager, engine, triggers, () => Initial, directory.Path);
+        WinFormsTest.Note($"settings with playback: initialize {count} sounds");
+        form.Show();
+        await ((Task)Field("_outputConfigurationTask").GetValue(form)!).WaitAsync(TimeSpan.FromSeconds(45));
+        form.Width = 1050;
+        await ((Task)Field("_soundCardResizeTask").GetValue(form)!).WaitAsync(TimeSpan.FromSeconds(35));
+        Assert.True(((System.Windows.Forms.Timer)Field("_clockTimer").GetValue(form)!).Enabled);
+        var list = Descendants(form).OfType<ThemedFlowLayoutPanel>().Single();
+        var cards = list.Controls.OfType<SoundCard>().ToArray();
+        Assert.Equal(count, cards.Length);
+        cards[0].EnsureDetailsCreated();
+        Descendants(cards[0]).OfType<Button>().Single(button => button.Text.StartsWith("詳細", StringComparison.Ordinal)).PerformClick();
+        var playbackClock = (Stopwatch)Field("_stopwatch").GetValue(form)!;
+        var actualEvents = new List<double>();
+        var cueStarts = 0;
+        PlaybackEndReason? loopEnd = null;
+        triggers.TriggerFired += (_, _) => actualEvents.Add(playbackClock.Elapsed.TotalMilliseconds);
+        engine.PlaybackStarted += (_, args) => { if (args.SoundId == cue.Id) { Interlocked.Increment(ref cueStarts); } };
+        engine.PlaybackEnded += (_, args) => { if (args.SoundId == loop.Id) { loopEnd = args.EndReason; } };
+        await engine.PlayAsync(loop, path).WaitAsync(TimeSpan.FromSeconds(5));
+        var input = Assert.IsAssignableFrom<ISampleProvider>(mixer);
+        using var cancellation = new CancellationTokenSource();
+        var render = Task.Run(async () =>
+        {
+            var buffer = new float[882];
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(10));
+            try
+            {
+                while (await timer.WaitForNextTickAsync(cancellation.Token)) { input.Read(buffer, 0, buffer.Length); }
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        });
+        try
+        {
+            for (var trial = 1; trial <= 3; trial++)
+            {
+                await ApplySettings(2, changeTheme: false, trial);
+                await ApplySettings(1, changeTheme: false, trial);
+                await ApplySettings(1, changeTheme: true, trial);
+            }
+            var emergency = Descendants(form).OfType<Button>().Single(button => button.Text == "緊急停止");
+            var stopRequestedAt = Stopwatch.GetTimestamp();
+            emergency.PerformClick();
+            await ((Task)Field("_manualEmergencyStopTask").GetValue(form)!).WaitAsync(TimeSpan.FromSeconds(5));
+            output.WriteLine($"RC01Stop {count} {Stopwatch.GetElapsedTime(stopRequestedAt).TotalMilliseconds:F2}ms reason={loopEnd}");
+            Assert.Equal(PlaybackEndReason.StopAll, loopEnd);
+            Assert.Empty(engine.GetActiveSoundIds());
+            Assert.True(triggers.IsSuspended);
+            form.CloseWithoutSavePromptForSmokeTest();
+        }
+        finally
+        {
+            cancellation.Cancel();
+            await render.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        async Task ApplySettings(int columns, bool changeTheme, int trial)
+        {
+            WinFormsTest.Note($"settings with playback: {count} sounds, trial {trial}, {columns} columns, theme={changeTheme}");
+            var previousCueStarts = Volatile.Read(ref cueStarts);
+            var previousSamples = engine.GetSoundSamplesRead(loop.Id);
+            var elapsed = new Stopwatch();
+            var lastHeartbeat = 0.0;
+            var largestGap = 0.0;
+            var darkMode = manager.Current.Settings.DarkMode ^ changeTheme;
+            var themeColor = changeTheme ? (darkMode ? "#A8FF30" : "#202020") : manager.Current.Project.ThemeColor;
+            actualEvents.Clear();
+            using var heartbeat = new System.Windows.Forms.Timer { Interval = 50 };
+            heartbeat.Tick += (_, _) => RecordHeartbeat();
+            using var dialogPoll = new System.Windows.Forms.Timer { Interval = 25 };
+            Exception? dialogFailure = null;
+            dialogPoll.Tick += (_, _) =>
+            {
+                var dialog = form.OwnedForms.OfType<SettingsDialog>().SingleOrDefault(window => window.Visible);
+                if (dialog is null) { return; }
+                dialogPoll.Stop();
+                try
+                {
+                    var settingsFields = typeof(SettingsDialog);
+                    ((NumericUpDown)settingsFields.GetField("_soundListColumns", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(dialog)!).Value = columns;
+                    ((CheckBox)settingsFields.GetField("_darkModeCheck", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(dialog)!).Checked = darkMode;
+                    ((TextBox)settingsFields.GetField("_themeColorText", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(dialog)!).Text = themeColor;
+                    triggers.ResetStopwatch();
+                    playbackClock.Restart();
+                    elapsed.Start();
+                    heartbeat.Start();
+                    WinFormsTest.Note($"settings OK: {count} sounds, trial {trial}, {columns} columns, theme={changeTheme}");
+                    ((Button)dialog.AcceptButton!).PerformClick();
+                }
+                catch (Exception exception)
+                {
+                    dialogFailure = exception;
+                    dialog.DialogResult = DialogResult.Cancel;
+                    dialog.Close();
+                }
+            };
+            dialogPoll.Start();
+            var apply = (Task)Method("ShowSettings").Invoke(form, null)!;
+            await apply.WaitAsync(TimeSpan.FromSeconds(25));
+            var elapsedOnReturn = elapsed.Elapsed.TotalMilliseconds;
+            await Task.Delay(550);
+            RecordHeartbeat();
+            heartbeat.Stop();
+            playbackClock.Stop();
+            var measuredColumns = cards[0].Top == cards[1].Top && cards[1].Left > cards[0].Left ? 2 : 1;
+            output.WriteLine("RC01 " + JsonSerializer.Serialize(new
+            {
+                count,
+                trial,
+                phase = changeTheme ? "theme" : $"columns-{columns}",
+                dpi = form.DeviceDpi,
+                measured_columns = measuredColumns,
+                card_width = cards[0].Width,
+                apply_ms = elapsedOnReturn,
+                heartbeat_max_ms = largestGap,
+                heartbeat_target_met = largestGap < heartbeatTargetMs,
+                planned_ms = eventTime.TotalMilliseconds,
+                actual_ms = actualEvents.ToArray(),
+                cue_starts = Volatile.Read(ref cueStarts) - previousCueStarts,
+                loop_end = loopEnd?.ToString(),
+                suspended = triggers.IsSuspended,
+                loop_samples = engine.GetSoundSamplesRead(loop.Id) - previousSamples
+            }));
+            Assert.Null(dialogFailure);
+            Assert.False(dialogPoll.Enabled);
+            Assert.Equal(columns, measuredColumns);
+            Assert.All(cards, card => Assert.Equal(cards[0].Width, card.Width));
+            Assert.Equal(darkMode, manager.Current.Settings.DarkMode);
+            Assert.Equal(themeColor, manager.Current.Project.ThemeColor);
+            Assert.InRange(Assert.Single(actualEvents), eventTime.TotalMilliseconds, eventTime.TotalMilliseconds + heartbeatLimitMs + 100);
+            Assert.Equal(previousCueStarts + 1, Volatile.Read(ref cueStarts));
+            Assert.Null(loopEnd);
+            Assert.False(triggers.IsSuspended);
+            Assert.Equal(pondex.Audio.PlaybackState.Playing, engine.GetState(loop.Id));
+            Assert.True(engine.GetSoundSamplesRead(loop.Id) > previousSamples);
+            Assert.InRange(largestGap, 0, heartbeatLimitMs);
+
+            void RecordHeartbeat()
+            {
+                var now = elapsed.Elapsed.TotalMilliseconds;
+                largestGap = Math.Max(largestGap, now - lastHeartbeat);
+                lastHeartbeat = now;
+            }
+        }
+    }, timeout: TimeSpan.FromMinutes(3));
 
     private static MainForm CreateForm(ProjectManager manager, AudioEngine engine, TriggerEngine triggers,
         Func<AudioDeviceSnapshot> probe, string directory) =>

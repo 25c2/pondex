@@ -24,6 +24,69 @@ public sealed class ProjectManagerTests
     }
 
     [Fact]
+    public async Task OpeningCyclicPlaybackEventsDisablesThemAndProtectsSource()
+    {
+        using var directory = new TestDirectory();
+        var source = directory.GetPath("cyclic.pondex");
+        var recovered = directory.GetPath("resolved.pondex");
+        var serializer = new ProjectSerializer();
+        var a = new SoundDefinition { Group = "A", Loop = new() { Enabled = true } };
+        var b = new SoundDefinition { Group = "B" };
+        var c = new SoundDefinition { Group = "C" };
+        var selfElapsed = Playback("self elapsed", a.Id, a.Id, TriggerType.SoundElapsed, TimeSpan.Zero);
+        var selfEnded = Playback("self ended", b.Id, b.Id, TriggerType.SoundEnded);
+        var forward = Playback("forward", a.Id, b.Id, TriggerType.SoundElapsed, TimeSpan.FromSeconds(2));
+        var back = Playback("back", b.Id, Guid.Empty, TriggerType.SoundEnded);
+        back.TargetGroup = "a";
+        var normal = Playback("normal", b.Id, c.Id, TriggerType.SoundEnded);
+        var disabled = Playback("disabled", c.Id, b.Id, TriggerType.SoundEnded);
+        disabled.Enabled = false;
+
+        await serializer.SaveAsync(source, new ProjectModel
+        {
+            Sounds = [a, b, c],
+            Triggers = [selfElapsed, selfEnded, forward, back, normal, disabled]
+        });
+        var original = await File.ReadAllBytesAsync(source);
+
+        using var manager = new ProjectManager(serializer);
+        Assert.True(await manager.OpenAsync(source));
+        Assert.True(manager.RequiresSaveAs);
+        Assert.Single(manager.Current.Triggers, trigger => trigger.Enabled && trigger.Id == normal.Id);
+        Assert.Equal(6, manager.Current.Triggers.Count);
+        Assert.Equal(4, manager.Current.LoadWarnings.Count);
+        foreach (var invalid in new[] { selfElapsed, selfEnded, forward, back })
+        {
+            Assert.False(Assert.Single(manager.Current.Triggers, trigger => trigger.Id == invalid.Id).Enabled);
+            Assert.Contains(manager.Current.LoadWarnings, warning => warning.Contains(invalid.Memo, StringComparison.Ordinal)
+                && warning.Contains("循環", StringComparison.Ordinal));
+        }
+        Assert.False(Assert.Single(manager.Current.Triggers, trigger => trigger.Id == disabled.Id).Enabled);
+        Assert.True(manager.Current.Sounds[0].Loop.Enabled);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => manager.SaveAsync());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => manager.SaveAsAsync(source));
+        await manager.SaveAsAsync(recovered);
+
+        Assert.Equal(original, await File.ReadAllBytesAsync(source));
+        Assert.True(await manager.OpenAsync(recovered));
+        Assert.False(manager.RequiresSaveAs);
+        Assert.Empty(manager.Current.LoadWarnings);
+        Assert.Equal(normal.Id, Assert.Single(manager.Current.Triggers, trigger => trigger.Enabled).Id);
+        Assert.Equal(back.TargetGroup, Assert.Single(manager.Current.Triggers, trigger => trigger.Id == back.Id).TargetGroup);
+
+        static TriggerDefinition Playback(string memo, Guid from, Guid to, TriggerType type, TimeSpan? elapsed = null) =>
+            new()
+            {
+                Memo = memo,
+                Action = TriggerAction.Play,
+                TriggerType = type,
+                Enabled = true,
+                TargetSoundId = to,
+                Parameters = new() { SourceSoundId = from, Elapsed = elapsed }
+            };
+    }
+
+    [Fact]
     public async Task SaveAsync_ClearsDirtyStateAndNotifiesHeaderConsumers()
     {
         using var directory = new TestDirectory();

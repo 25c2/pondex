@@ -24,13 +24,14 @@ internal static class UiTheme
     public static void ConfigureApplicationColors(bool darkMode) =>
         Application.SetColorMode(darkMode ? SystemColorMode.Dark : SystemColorMode.Classic);
 
-    public static void Apply(Control root, bool darkMode)
+    public static void Apply(Control root, bool darkMode, bool includeSoundCards = true)
     {
-        ApplyControl(root, darkMode);
+        ApplyControl(root, darkMode, includeSoundCards);
     }
 
-    private static void ApplyControl(Control control, bool darkMode)
+    private static void ApplyControl(Control control, bool darkMode, bool includeSoundCards)
     {
+        if (!includeSoundCards && control is SoundCard) { return; }
         NativeWindowTheme.Apply(control, darkMode);
         switch (control)
         {
@@ -106,7 +107,7 @@ internal static class UiTheme
 
         foreach (Control child in control.Controls)
         {
-            ApplyControl(child, darkMode);
+            ApplyControl(child, darkMode, includeSoundCards);
         }
     }
 

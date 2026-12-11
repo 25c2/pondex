@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+
 namespace pondex.UI;
 
 internal sealed class ThemedFlowLayoutPanel : FlowLayoutPanel
@@ -29,17 +31,49 @@ internal sealed class ThemedFlowLayoutPanel : FlowLayoutPanel
             return;
         }
 
-        var recreate = _darkMode.HasValue && IsHandleCreated;
         _darkMode = darkMode;
-        if (recreate)
+        if (IsHandleCreated && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
         {
             CancelScrolling();
-            // Native scrollbars choose their color mode at handle creation.
-            var scrollPosition = AutoScrollPosition;
-            RecreateHandle();
-            AutoScrollPosition = new Point(-scrollPosition.X, -scrollPosition.Y);
+            // Use the same theme as WinForms, without recreating the list and reparenting its cards.
+            var theme = darkMode && !SystemInformation.HighContrast ? "DarkMode_Explorer" : null;
+            _ = SetWindowTheme(Handle, theme, null);
         }
     }
+
+    internal void ResumeCardLayout(SoundCard[] cards)
+    {
+        const uint setRedraw = 0x000B;
+        // Applying the final flow layout moves many native windows at once.
+        var handle = IsHandleCreated && Visible ? Handle : IntPtr.Zero;
+        if (handle != IntPtr.Zero) { SendMessage(handle, setRedraw, IntPtr.Zero, IntPtr.Zero); }
+        foreach (var card in cards)
+        {
+            if (!card.IsDisposed) { card.SuspendLayout(); }
+        }
+        try
+        {
+            ResumeLayout(performLayout: true);
+        }
+        finally
+        {
+            foreach (var card in cards)
+            {
+                if (!card.IsDisposed) { card.ResumeLayout(performLayout: false); }
+            }
+            if (handle != IntPtr.Zero && IsHandleCreated && Handle == handle)
+            {
+                SendMessage(handle, setRedraw, (IntPtr)1, IntPtr.Zero);
+                Invalidate(invalidateChildren: true);
+            }
+        }
+    }
+
+    [DllImport("uxtheme.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int SetWindowTheme(IntPtr window, string? subAppName, string? subIdList);
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageW", ExactSpelling = true)]
+    private static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
 
     internal bool IsSmoothScrolling => _scrollMotion.IsAnimating;
 

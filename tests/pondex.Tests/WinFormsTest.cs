@@ -51,7 +51,7 @@ internal static class WinFormsTest
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetKeyboardState(byte[] keyState);
 
-    public static void RunAsync(Func<Task> action) => Run(() =>
+    public static void RunAsync(Func<Task> action, TimeSpan? timeout = null) => Run(() =>
     {
         using var context = new ApplicationContext();
         using var dispatcher = new Control();
@@ -65,7 +65,7 @@ internal static class WinFormsTest
         });
         Application.Run(context);
         failure?.Throw();
-    });
+    }, timeout);
 
     public static void Run(Action action, TimeSpan? timeout = null)
     {

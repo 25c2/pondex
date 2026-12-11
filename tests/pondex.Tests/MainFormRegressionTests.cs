@@ -626,9 +626,27 @@ public sealed class MainFormRegressionTests
         form.Show();
         Application.DoEvents();
         var master = Assert.Single(Descendants(form).OfType<TrackBar>());
-        Assert.True(master.Width >= 80, $"MASTERスライダー幅: {master.Width}");
         var header = (TableLayoutPanel)master.Parent!.Parent!;
-        Assert.Equal(3, header.ColumnCount);
+        var numeric = (NumericUpDown)Field("_masterVolumeValue").GetValue(form)!;
+        var mute = Assert.Single(Descendants(header).OfType<CheckBox>());
+        var upperStop = Assert.Single(Descendants(header).OfType<Button>(), button => button.Text == "緊急停止");
+        var status = Assert.Single(Descendants(form).OfType<StatusStrip>());
+        var lowerStop = Assert.Single(status.Items.OfType<ToolStripButton>(), button => button.Text == "緊急停止");
+        foreach (var width in new[] { form.ClientSize.Width, 500, 900 })
+        {
+            form.Size = new Size(width + form.Width - form.ClientSize.Width, form.MinimumSize.Height);
+            Application.DoEvents();
+            Assert.Equal(3, header.ColumnCount);
+            Assert.True(master.Width >= 80, $"MASTERスライダー幅: {master.Width}");
+            var viewport = form.RectangleToScreen(form.ClientRectangle);
+            foreach (var control in new Control[] { header, master, numeric, mute, upperStop, status })
+            {
+                Assert.True(viewport.Contains(control.RectangleToScreen(control.ClientRectangle)),
+                    $"幅{width}のクライアント領域外: {control.Text} {control.Bounds}");
+            }
+            Assert.True(status.ClientRectangle.Contains(lowerStop.Bounds));
+            Assert.Equal(ToolStripItemPlacement.Main, lowerStop.Placement);
+        }
         form.CloseWithoutSavePromptForSmokeTest();
     });
 
@@ -645,14 +663,16 @@ public sealed class MainFormRegressionTests
         Application.DoEvents();
         var master = Assert.Single(Descendants(form).OfType<TrackBar>());
         var header = (TableLayoutPanel)master.Parent!.Parent!;
-        // Size the actual header directly: Windows can clamp top-level form sizes.
-        header.Dock = DockStyle.None;
+        // Size the header's parent directly: Windows can clamp top-level form sizes.
+        var root = (TableLayoutPanel)header.Parent!;
+        root.Dock = DockStyle.None;
         ReadOnlySpan<int> logicalWidths = [900, 1100, 1249, 1250, 1500, 1249, 900, 1500];
         foreach (var logicalWidth in logicalWidths)
         {
             var compact = logicalWidth < 1250;
             var width = (int)(logicalWidth * header.DeviceDpi / 96F);
-            header.Size = new Size(width, (int)((compact ? 236 : 104) * header.DeviceDpi / 96F));
+            root.Width = width + header.Margin.Horizontal;
+            root.PerformLayout();
             Application.DoEvents();
             Assert.Equal(width, header.ClientSize.Width);
             Assert.Equal(compact ? 3 : 6, header.ColumnCount);
@@ -784,7 +804,7 @@ public sealed class MainFormRegressionTests
         Application.DoEvents();
         Assert.Equal(SystemColorMode.Classic, Application.ColorMode);
         AssertDarkCaption(form, false);
-        Assert.NotEqual(oldScrollHandle, soundList.Handle);
+        Assert.Equal(oldScrollHandle, soundList.Handle);
         Assert.Equal(scrollPosition, soundList.AutoScrollPosition);
         CaptureSnapshot(form, "light-main.png");
         form.CloseWithoutSavePromptForSmokeTest();
@@ -1333,6 +1353,43 @@ public sealed class MainFormRegressionTests
         form.CloseWithoutSavePromptForSmokeTest();
         Assert.True(remaining.IsDisposed);
     });
+
+    [Fact]
+    public void TaskDialog_SuspendsIndependentPlaybackAdjustmentsAndRestoresTheirPriorState() => RunOnSta(() =>
+    {
+        using var directory = new TestDirectory();
+        using var manager = new ProjectManager(new ProjectSerializer());
+        manager.Current.Sounds.Add(new SoundDefinition { Name = "first" });
+        manager.Current.Sounds.Add(new SoundDefinition { Name = "second" });
+        using var engine = CreateEngine();
+        using var form = CreateForm(manager, engine, directory.Path);
+        form.Show();
+        PumpUntil((Task)Field("_outputConfigurationTask").GetValue(form)!);
+        var open = typeof(SoundCard).GetMethod("ShowPlaybackSettings", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        foreach (var card in Descendants(form).OfType<SoundCard>())
+        {
+            card.EnsureDetailsCreated();
+            open.Invoke(card, null);
+        }
+
+        var dialogs = Application.OpenForms.OfType<PlaybackSettingsDialog>().Where(dialog => dialog.ShortcutHost == form).ToArray();
+        Assert.Equal(2, dialogs.Length);
+        Assert.All(dialogs, dialog => Assert.Null(dialog.Owner));
+        dialogs[1].Enabled = false;
+        using var unrelated = new PlaybackSettingsDialog(new SoundDefinition()) { ShowInTaskbar = false, Opacity = 0 };
+        unrelated.Show();
+        var enabledDuringDialog = form.WithPlaybackAdjustmentsDisabled(() =>
+            new[] { IsWindowEnabled(dialogs[0].Handle), IsWindowEnabled(dialogs[1].Handle), IsWindowEnabled(unrelated.Handle) });
+
+        Assert.Equal([false, false, true], enabledDuringDialog);
+        Assert.True(IsWindowEnabled(dialogs[0].Handle));
+        Assert.False(IsWindowEnabled(dialogs[1].Handle));
+        form.CloseWithoutSavePromptForSmokeTest();
+    });
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowEnabled(IntPtr window);
 
     [Fact]
     public void PlaybackDialog_ClosesOnProjectReplacement() => WinFormsTest.RunAsync(async () =>

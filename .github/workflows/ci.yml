@@ -29,13 +29,13 @@ jobs:
       - name: Setup .NET 10
         uses: actions/setup-dotnet@d4c94342e560b34958eacfc5d055d21461ed1c5d # v5.0.0
         with:
-          dotnet-version: 10.0.404
+          global-json-file: global.json
 
       - name: Restore
         run: dotnet restore pondex.sln --configfile NuGet.Config --locked-mode
 
       - name: Audit dependencies
-        run: dotnet list pondex.sln package --vulnerable --include-transitive --configfile NuGet.Config
+        run: dotnet list pondex.sln package --vulnerable --include-transitive --configfile NuGet.Config --no-restore
 
       - name: Verify formatting
         run: dotnet format pondex.sln --verify-no-changes --no-restore
@@ -45,6 +45,27 @@ jobs:
 
       - name: Test
         run: dotnet test pondex.sln --configuration Release --no-build --no-restore --logger "trx;LogFileName=tests.trx" --results-directory artifacts/TestResults
+
+      - name: Publish and validate Windows x64 package
+        shell: pwsh
+        run: |
+          $output = "artifacts/pondex-win-x64"
+          dotnet publish src/pondex/pondex.csproj --configuration Release --runtime win-x64 --self-contained true --no-restore --output $output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./.github/scripts/New-ValidatedReleasePackage.ps1 -PublishDirectory $output -ArchivePath "artifacts/pondex-ci-win-x64.zip"
+
+      - name: Upload gate evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pondex-ci-gate
+          path: |
+            artifacts/TestResults/*.trx
+            artifacts/pondex-ci-win-x64.zip
+            artifacts/pondex-ci-win-x64.zip.sha256
+            artifacts/pondex-ci-win-x64.zip.inventory.tsv
+          if-no-files-found: ignore
+          compression-level: 0
 
       - name: Summarize test failures
         if: failure()
