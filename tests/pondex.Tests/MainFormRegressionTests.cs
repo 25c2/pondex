@@ -1054,6 +1054,11 @@ public sealed class MainFormRegressionTests
         using var form = CreateForm(manager, engine, directory.Path);
         form.Show();
         Application.DoEvents();
+        // Completing a deferred card layout cancels wheel animation. Drain that work before sending input.
+        var initialResize = (Task)Field("_soundCardResizeTask").GetValue(form)!;
+        PumpUntil(initialResize);
+        Assert.True(initialResize.IsCompletedSuccessfully, initialResize.Exception?.ToString());
+
         var list = Descendants(form).OfType<ThemedFlowLayoutPanel>().Single();
         Assert.True(list.VerticalScroll.Visible);
         SendWheel(list, -120);
@@ -1068,7 +1073,9 @@ public sealed class MainFormRegressionTests
         var expectedPosition = -list.AutoScrollPosition.Y;
 
         SendMessage(list.Handle, 0x0115 /* WM_VSCROLL */, (IntPtr)6 /* SB_TOP */, IntPtr.Zero);
+        Assert.Equal(0, -list.AutoScrollPosition.Y);
         SendWheel(list, -120);
+        Assert.True(list.IsSmoothScrolling);
         var deadline = Environment.TickCount64 + 3000;
         while (list.IsSmoothScrolling && Environment.TickCount64 < deadline)
         {
