@@ -4,7 +4,7 @@ internal static class VolumeContextMenu
 {
     public static void Attach(NumericUpDown percentage, Control? slider = null)
     {
-        var menu = new ContextMenuStrip();
+        var menu = new ContextMenuStrip { Font = UiTheme.RoleFont(10), ShowItemToolTips = false };
         menu.Items.Add("100%（標準）に戻す", null, (_, _) =>
         {
             if (percentage.Enabled) { percentage.Value = 100; }

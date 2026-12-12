@@ -76,7 +76,18 @@ public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
             Application.DoEvents();
             grownHeight = header.Height;
             Assert.True(grownHeight > defaultHeight);
-            Assert.Equal(controlHeights, measuredControls.Select(control => control.Height));
+            Assert.Equal(6, measuredControls.OfType<Button>().Count());
+            for (var i = 0; i < measuredControls.Length; i++)
+            {
+                var control = measuredControls[i];
+                if (control is Button)
+                {
+                    Assert.InRange(control.Height - controlHeights[i], 1, HeaderHeight.Scale(18, root.DeviceDpi));
+                    Assert.True(control.Width >= control.Height);
+                }
+                else { Assert.Equal(controlHeights[i], control.Height); }
+            }
+            Assert.Contains(controls, control => control.Text == "MASTER");
             var minimumTabsHeight = HeaderHeight.Scale(112, root.DeviceDpi);
             Assert.True(tabs.Height >= minimumTabsHeight,
                 $"Tab height {tabs.Height}px is below {minimumTabsHeight}px at {root.DeviceDpi} DPI. "
@@ -172,7 +183,7 @@ public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
         using var dialog = new SettingsDialog(new ProjectSettings(),
             [AudioDeviceInfo.Default, new AudioDeviceInfo(0, "USB", "first"), new AudioDeviceInfo(2, "USB", "second")]);
         dialog.Show();
-        var combo = Descendants(dialog).OfType<ComboBox>().Single();
+        var combo = Descendants(dialog).OfType<ComboBox>().Single(control => control.DataSource is not null);
         Assert.Contains(combo.Items.Cast<object>(), item => combo.GetItemText(item) == "USB（番号 0）");
         Assert.Contains(combo.Items.Cast<object>(), item => combo.GetItemText(item) == "USB（番号 2）");
         combo.SelectedValue = 2;
@@ -199,7 +210,7 @@ public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
         while (!refreshButton.Enabled && deadline.Elapsed < TimeSpan.FromSeconds(5)) { Application.DoEvents(); }
         Assert.True(refreshButton.Enabled);
         Assert.Equal(changed, dialog.OutputSnapshot);
-        var combo = Descendants(dialog).OfType<ComboBox>().Single();
+        var combo = Descendants(dialog).OfType<ComboBox>().Single(control => control.DataSource is not null);
         Assert.Equal(-1, combo.SelectedIndex);
         Assert.False(dialog.OutputSelectionExplicit);
         Assert.False(((Button)dialog.AcceptButton!).Enabled);
@@ -310,6 +321,106 @@ public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
             form.CloseWithoutSavePromptForSmokeTest();
         }
     });
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FontOnly_PreviewsAndPersistsOnlyOnAcceptWithoutChangingProject(bool accept) => WinFormsTest.RunAsync(async () =>
+    {
+        using var directory = new TestDirectory();
+        var preferences = new UiPreferences(directory.Path);
+        using var manager = new ProjectManager(new ProjectSerializer());
+        using var engine = new AudioEngine(new Logger(), (_, _) => new Output());
+        using var form = new MainForm(manager, engine, new AudioDeviceManager(() => Initial), new TriggerEngine(), new Logger(),
+            directory.Path, null, preferences, WinFormsTest.RememberDefaultOutput(directory.Path, new Logger()));
+        Initialize(form);
+        var originalFont = form.Font;
+        using var timer = new System.Windows.Forms.Timer { Interval = 50 };
+        Exception? failure = null;
+        timer.Tick += (_, _) =>
+        {
+            var dialog = form.OwnedForms.OfType<SettingsDialog>().SingleOrDefault(window => window.Visible);
+            if (dialog is null) { return; }
+            timer.Stop();
+            try
+            {
+                var size = Descendants(dialog).OfType<NumericUpDown>().Single(control => control.AccessibleName == "基本文字サイズ");
+                var preview = Descendants(dialog).OfType<Label>().Single(label => label.Text.Contains("Playback", StringComparison.Ordinal));
+                size.Value = 8;
+                Assert.Equal(8F, preview.Font.SizeInPoints);
+                Descendants(dialog).OfType<Button>().Single(button => button.Text == "標準に戻す").PerformClick();
+                Assert.False(dialog.FontChangedByUser);
+                size.Value = 12;
+                Assert.True(dialog.FontChangedByUser);
+                Assert.Equal(12F, preview.Font.SizeInPoints);
+                ((Button)(accept ? dialog.AcceptButton! : dialog.CancelButton!)).PerformClick();
+            }
+            catch (Exception error)
+            {
+                failure = error;
+                dialog.Close();
+            }
+        };
+        timer.Start();
+        await (Task)Method("ShowSettings").Invoke(form, null)!;
+        Assert.Null(failure);
+        Assert.False(timer.Enabled);
+        Assert.Equal(accept ? 12 : 10, new UiPreferences(directory.Path).Font.Points);
+        Assert.Equal(originalFont, form.Font);
+        Assert.False(manager.IsDirty);
+        form.CloseWithoutSavePromptForSmokeTest();
+    });
+
+    [Fact]
+    public void Header_UsesWidthWithoutDuplicatingSaveStateOrLockTip() => WinFormsTest.Run(() =>
+    {
+        using var directory = new TestDirectory();
+        using var manager = new ProjectManager(new ProjectSerializer());
+        using var engine = new AudioEngine(new Logger(), (_, _) => new Output());
+        using var form = CreateForm(manager, engine, new TriggerEngine(), () => Initial, directory.Path);
+        Initialize(form);
+        var root = (TableLayoutPanel)Descendants(form).OfType<HeaderResizeGrip>().Single().Parent!;
+        var header = (TableLayoutPanel)root.GetControlFromPosition(0, 1)!;
+        root.Dock = DockStyle.None;
+        root.Size = new Size(HeaderHeight.Scale(500, form.DeviceDpi), 800);
+        Application.DoEvents();
+        var narrow = Descendants(header).OfType<Button>().ToDictionary(button => button, button => button.Size);
+        Assert.Equal(6, narrow.Count);
+        root.Width = HeaderHeight.Scale(1500, form.DeviceDpi);
+        Application.DoEvents();
+        foreach (var (button, size) in narrow)
+        {
+            Assert.True(button.Width > size.Width && button.Height > size.Height, button.Text);
+            Assert.True(button.Parent!.ClientRectangle.Contains(button.Bounds));
+        }
+        manager.MarkDirty(shortcutBindingsChanged: false);
+        Method("UpdateProjectHeader").Invoke(form, null);
+        Assert.Contains("*", form.Text);
+        Assert.Contains(Descendants(header).OfType<Label>(), label => label.Text.EndsWith('*'));
+        Assert.DoesNotContain(Descendants(header).OfType<Label>(), label => label.Text is "保存済み" or "変更あり" or "未保存");
+        var status = Descendants(form).OfType<HoverStatusStrip>().Single();
+        var item = status.Items.OfType<ToolStripDropDownButton>().Single();
+        typeof(HoverStatusStrip).GetMethod("OnMouseMove", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(status, [new MouseEventArgs(MouseButtons.None, 0, item.Bounds.Left + 2, item.Bounds.Top + 2, 0)]);
+        Assert.False(status.ShowItemToolTips);
+        Assert.Null(typeof(HoverStatusStrip).GetField("_hoveredItem", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(status));
+        form.CloseWithoutSavePromptForSmokeTest();
+    });
+
+    [Fact]
+    public void FontPreferences_RejectBrokenSettingsAndResolveUnavailableFamily()
+    {
+        using var directory = new TestDirectory();
+        var preferences = new UiPreferences(directory.Path);
+        Assert.Equal(UiFontPreference.Default, preferences.Font);
+        File.WriteAllText(directory.GetPath("ui-font.json"), "{");
+        Assert.Equal(UiFontPreference.Default, preferences.Font);
+        preferences.SaveFont(new UiFontPreference("Segoe UI", 900));
+        Assert.Equal(UiFontPreference.Default, preferences.Font);
+        preferences.SaveFont(new UiFontPreference("missing-font-915258", 11));
+        Assert.Equal(new UiFontPreference("missing-font-915258", 11), preferences.Font);
+        Assert.Equal(UiTheme.ResolveFont(UiFontPreference.Default) with { Points = 11 }, UiTheme.ResolveFont(preferences.Font));
+    }
 
     private static async Task CloseLegacySettingsAsync(MainForm form, DialogResult choice)
     {

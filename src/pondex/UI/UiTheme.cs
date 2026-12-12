@@ -1,8 +1,73 @@
+using pondex.Utility;
+
 namespace pondex.UI;
 
 internal static class UiTheme
 {
-    private const string FontFamilyName = "Meiryo UI";
+    private static readonly Dictionary<(float Size, FontStyle Style), Font> Fonts = [];
+    private static Font? _applicationFont;
+    internal static float TextScale { get; private set; } = 1F;
+    internal static UiFontPreference CurrentFont { get; private set; } = UiFontPreference.Default;
+
+    internal static UiFontPreference ResolveFont(UiFontPreference requested)
+    {
+        var points = requested.Points is >= UiFontPreference.Minimum and <= UiFontPreference.Maximum
+            ? requested.Points : UiFontPreference.Default.Points;
+        foreach (var name in new[] { requested.Family, UiFontPreference.Default.Family })
+        {
+            if (string.IsNullOrWhiteSpace(name) || name.Any(char.IsControl)) { continue; }
+            try
+            {
+                using var family = new FontFamily(name);
+                if (family.IsStyleAvailable(FontStyle.Regular)) { return new(family.Name, points); }
+            }
+            catch (ArgumentException) { } // A previously installed family may be unavailable.
+        }
+        return new(SystemFonts.DefaultFont.Name, points);
+    }
+
+    internal static string[] InstalledFonts()
+    {
+        var names = new SortedSet<string>(StringComparer.CurrentCultureIgnoreCase);
+        foreach (var family in FontFamily.Families)
+        {
+            using (family)
+            {
+                if (family.IsStyleAvailable(FontStyle.Regular)) { names.Add(family.Name); }
+            }
+        }
+        return [.. names];
+    }
+
+    // Configure before the first window. Role fonts belong to the UI thread for its lifetime.
+    internal static void InitializeFonts(UiFontPreference preference)
+    {
+        CurrentFont = ResolveFont(preference);
+        _applicationFont = new Font(CurrentFont.Family, CurrentFont.Points, GraphicsUnit.Point);
+        Application.SetDefaultFont(_applicationFont);
+        // WinForms applies the Windows text-size preference to inherited fonts.
+        // Use the same factor for explicit role fonts and for the settings preview.
+        TextScale = Control.DefaultFont.SizeInPoints / CurrentFont.Points;
+    }
+
+    internal static void DisposeFonts()
+    {
+        foreach (var font in Fonts.Values) { font.Dispose(); }
+        Fonts.Clear();
+        _applicationFont?.Dispose();
+        _applicationFont = null;
+    }
+
+    internal static Font RoleFont(float size, FontStyle style = FontStyle.Regular)
+    {
+        if (!Fonts.TryGetValue((size, style), out var font))
+        {
+            font = CreateFont(size, style);
+            Fonts.Add((size, style), font);
+        }
+        return font;
+    }
+
     public const string AccentButtonRole = "theme:accent";
     public const string DangerButtonRole = "theme:danger";
     public const string StopButtonRole = "theme:stop";
@@ -19,7 +84,7 @@ internal static class UiTheme
     private static readonly Color DarkMuted = Color.FromArgb(190, 194, 199);
 
     public static Font CreateFont(float size, FontStyle style = FontStyle.Regular) =>
-        new(FontFamilyName, size, style, GraphicsUnit.Point);
+        new(CurrentFont.Family, size * CurrentFont.Points * TextScale / 10F, style, GraphicsUnit.Point);
 
     public static void ConfigureApplicationColors(bool darkMode) =>
         Application.SetColorMode(darkMode ? SystemColorMode.Dark : SystemColorMode.Classic);
@@ -187,6 +252,8 @@ internal static class UiTheme
     {
         strip.BackColor = darkMode ? DarkSurface : SystemColors.Control;
         strip.ForeColor = darkMode ? DarkForeground : SystemColors.ControlText;
+        strip.Font = RoleFont(10);
+        strip.ShowItemToolTips = false;
         strip.RenderMode = darkMode ? ToolStripRenderMode.Professional : ToolStripRenderMode.System;
         strip.Renderer = darkMode
             ? new ToolStripProfessionalRenderer(new DarkColorTable())

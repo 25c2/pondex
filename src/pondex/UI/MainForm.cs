@@ -21,6 +21,7 @@ public sealed class MainForm : Form
     private readonly UiPreferences? _uiPreferences;
     private int? _requestedHeaderHeight;
     private int _minimumHeaderHeight;
+    private int _minimumHeaderWidth;
     private int? _dragHeaderHeight;
     private HeaderResizeGrip _headerGrip = null!;
     private readonly Stopwatch _stopwatch = new();
@@ -35,7 +36,6 @@ public sealed class MainForm : Form
     private readonly TriggerPanel _triggerPanel;
     private readonly TabControl _tabs;
     private readonly Label _projectLabel;
-    private Label _saveStateLabel = null!;
     private const string StopAllFadeCaption = "■ 全停止（フェード）";
     private const string StopAllImmediateCaption = "■ 全停止（即時）";
     private readonly Label _deviceLabel;
@@ -51,7 +51,6 @@ public sealed class MainForm : Form
     private ToolStripButton _resumeTriggersButton = null!;
     private Button _stopAllButton = null!;
     private Button _stopwatchToggleButton = null!;
-    private readonly ToolTip _headerToolTip = new();
     private bool _stopwatchMode;
     private bool _closingAfterSave;
     private bool _applyingProjectSettings;
@@ -176,7 +175,6 @@ public sealed class MainForm : Form
         _deviceLabel.AccessibleDescription = "クリックして出力デバイスの設定を開く";
         _headerGrip = new HeaderResizeGrip();
         root.Controls.Add(_headerGrip, 0, 2);
-        _headerToolTip.SetToolTip(_headerGrip, "ドラッグで高さを調整。ダブルクリックで標準に戻します。");
         _headerGrip.ResizedBy += delta =>
         {
             _dragHeaderHeight = (int)root.RowStyles[1].Height + delta;
@@ -207,7 +205,7 @@ public sealed class MainForm : Form
         _tabs = new ThemedTabControl
         {
             Dock = DockStyle.Fill,
-            Font = new Font(Font.FontFamily, 10),
+            Font = UiTheme.RoleFont(10),
             DrawMode = TabDrawMode.OwnerDrawFixed
         };
         var soundsTab = new TabPage("音源") { Padding = new Padding(4) };
@@ -265,8 +263,7 @@ public sealed class MainForm : Form
         {
             Tag = UiTheme.DangerButtonRole,
             DisplayStyle = ToolStripItemDisplayStyle.Text,
-            Font = UiTheme.CreateFont(10F, FontStyle.Bold),
-            ToolTipText = "Ctrl+Shift+Rで全音源を緊急停止し、イベントも休止します。",
+            Font = UiTheme.RoleFont(10F, FontStyle.Bold),
             AccessibleName = "緊急停止"
         };
         emergencyButton.Click += (_, _) => QueueEmergencyStop();
@@ -300,7 +297,6 @@ public sealed class MainForm : Form
         _editLockButton = new ToolStripDropDownButton("ロック: OFF")
         {
             DisplayStyle = ToolStripItemDisplayStyle.Text,
-            ToolTipText = "設定と音量の変更をロックします。再生・停止は使用できます。",
             AccessibleName = "編集ロック"
         };
         _enableEditLockItem = new ToolStripMenuItem("ロックする", null, (_, _) => SetEditingLocked(true));
@@ -439,7 +435,8 @@ public sealed class MainForm : Form
             var measured = _minimumHeaderHeight + reserved + Height - ClientSize.Height;
             var workingHeight = Screen.FromControl(this).WorkingArea.Height;
             var minHeight = Math.Min(workingHeight, Math.Max(HeaderHeight.Scale(320, root.DeviceDpi), measured));
-            if (MinimumSize.Height != minHeight) { MinimumSize = new Size(MinimumSize.Width, minHeight); }
+            var minWidth = Math.Max(HeaderHeight.Scale(500, root.DeviceDpi), _minimumHeaderWidth + Width - ClientSize.Width);
+            if (MinimumSize.Height != minHeight || MinimumSize.Width != minWidth) { MinimumSize = new Size(minWidth, minHeight); }
         }
         var height = HeaderHeight.Clamp(requested, _minimumHeaderHeight, root.ClientSize.Height, reserved, root.DeviceDpi);
         if (root.RowStyles[1].Height != height) { root.RowStyles[1].Height = height; }
@@ -466,9 +463,6 @@ public sealed class MainForm : Form
             BackColor = Color.FromArgb(36, 40, 44)
         };
         projectLabel = HeaderLabel("新しいプロジェクト", 11, FontStyle.Bold);
-        _saveStateLabel = HeaderLabel("未保存", 9, FontStyle.Regular);
-        _saveStateLabel.AutoSize = true;
-        _saveStateLabel.AutoEllipsis = false;
         deviceLabel = new LinkLabel
         {
             Text = "出力: 未確認",
@@ -476,7 +470,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill,
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft,
-            Font = UiTheme.CreateFont(10, FontStyle.Regular),
+            Font = UiTheme.RoleFont(10, FontStyle.Regular),
             LinkBehavior = LinkBehavior.HoverUnderline,
             TabStop = true
         };
@@ -492,20 +486,15 @@ public sealed class MainForm : Form
         addButton.Tag = UiTheme.AccentButtonRole;
         stopAllButton.Tag = UiTheme.StopButtonRole;
         stopAllButton.ForeColor = Color.White;
-        stopAllButton.Font = UiTheme.CreateFont(11, FontStyle.Bold);
+        stopAllButton.Font = UiTheme.RoleFont(11, FontStyle.Bold);
         var emergencyButton = HeaderButton("緊急停止", Color.FromArgb(145, 24, 35));
         emergencyButton.Tag = UiTheme.DangerButtonRole;
         emergencyButton.Click += (_, _) => QueueEmergencyStop();
-        _headerToolTip.SetToolTip(emergencyButton, "全音源を即時停止してイベントを休止します。Ctrl+Shift+Rでも操作できます。");
         var modeButton = HeaderButton("時計 / SW", SystemColors.Control);
         var startButton = HeaderButton("開始", SystemColors.Control);
         _stopwatchToggleButton = startButton;
         var resetButton = HeaderButton("SWリセット", SystemColors.Control);
 
-        _headerToolTip.SetToolTip(modeButton, "時計とストップウォッチの表示を切り替えます。");
-        _headerToolTip.SetToolTip(startButton, "ストップウォッチを開始・一時停止します。");
-        _headerToolTip.SetToolTip(resetButton, "ストップウォッチを0に戻し、SWイベントを再び実行可能にします。");
-        _headerToolTip.SetToolTip(stopAllButton, "すべての音源を停止します。フェードの有無は設定で変更できます。");
 
         var masterVolumeControl = new TrackBar
         {
@@ -534,8 +523,6 @@ public sealed class MainForm : Form
         };
         _masterVolumeValue = masterVolumeValue;
         VolumeContextMenu.Attach(masterVolumeValue, masterVolumeControl);
-        _headerToolTip.SetToolTip(masterVolumeControl, "0～100%。マスター音量を調整します。");
-        _headerToolTip.SetToolTip(masterVolumeValue, "0～100%。右クリックで100%（標準）へ戻せます。");
         var masterMuteControl = new CheckBox
         {
             Text = "ミュート",
@@ -544,38 +531,37 @@ public sealed class MainForm : Form
             AutoSize = false,
             Anchor = AnchorStyles.Left | AnchorStyles.Right,
             TextAlign = ContentAlignment.MiddleCenter,
-            Font = UiTheme.CreateFont(10F, FontStyle.Bold),
+            Font = UiTheme.RoleFont(10F, FontStyle.Bold),
             BackColor = Color.FromArgb(58, 63, 68),
             UseVisualStyleBackColor = false,
             Margin = new Padding(4, 2, 4, 2)
         };
         masterMute = masterMuteControl;
-        var masterPanel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 2 };
+        var masterPanel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 1 };
+        masterPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         masterPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         masterPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         masterPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        masterPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96));
-        masterPanel.RowStyles.Add(new RowStyle(SizeType.Absolute));
-        masterPanel.RowStyles.Add(new RowStyle(SizeType.Absolute));
-        var masterCaption = HeaderLabel("MASTER", 8.5F, FontStyle.Bold);
+        masterPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute));
+        masterPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var masterCaption = HeaderLabel("MASTER", 10F, FontStyle.Bold);
         masterCaption.AutoEllipsis = false;
         masterCaption.AutoSize = true;
         masterCaption.Dock = DockStyle.None;
         masterCaption.Anchor = AnchorStyles.Left;
         masterCaption.UseCompatibleTextRendering = false;
         masterPanel.Controls.Add(masterCaption, 0, 0);
-        masterPanel.SetColumnSpan(masterCaption, 4);
-        masterPanel.Controls.Add(masterVolumeControl, 0, 1);
-        masterPanel.Controls.Add(masterVolumeValue, 1, 1);
+        masterPanel.Controls.Add(masterVolumeControl, 1, 0);
+        masterPanel.Controls.Add(masterVolumeValue, 2, 0);
         var masterUnit = HeaderLabel("%", 9F, FontStyle.Bold);
         masterUnit.AutoSize = true;
         masterUnit.AutoEllipsis = false;
         masterUnit.Dock = DockStyle.None;
         masterUnit.Anchor = AnchorStyles.Left;
-        masterPanel.Controls.Add(masterUnit, 2, 1);
-        masterPanel.Controls.Add(masterMuteControl, 3, 1);
+        masterPanel.Controls.Add(masterUnit, 3, 0);
+        masterPanel.Controls.Add(masterMuteControl, 4, 0);
 
-        var projectPanel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
+        var projectPanel = new TableLayoutPanel { Anchor = AnchorStyles.Left | AnchorStyles.Right, ColumnCount = 1, RowCount = 2 };
         projectPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         for (var row = 0; row < projectPanel.RowCount; row++)
         {
@@ -583,8 +569,7 @@ public sealed class MainForm : Form
         }
 
         projectPanel.Controls.Add(projectLabel, 0, 0);
-        projectPanel.Controls.Add(_saveStateLabel, 0, 1);
-        projectPanel.Controls.Add(deviceLabel, 0, 2);
+        projectPanel.Controls.Add(deviceLabel, 0, 1);
 
         var clockReadout = HeaderGroup(AnchorStyles.Left);
         clockReadout.Margin = Padding.Empty;
@@ -606,24 +591,26 @@ public sealed class MainForm : Form
         clockPanel.Controls.Add(clockReadout, 0, 0);
         clockPanel.Controls.Add(clockButtons, 0, 1);
 
-        var actions = HeaderGroup(AnchorStyles.Right);
+        var actions = HeaderGroup(AnchorStyles.Top | AnchorStyles.Right);
         actions.Controls.AddRange([addButton, stopAllButton, emergencyButton]);
 
         var projectName = projectLabel;
         var deviceName = deviceLabel;
         var clockValue = clockLabel;
         var clockMode = clockModeLabel;
-        var arrangedWidth = -1;
+        var arrangedSize = Size.Empty;
+        var clockControls = new[] { modeButton, startButton, resetButton };
+        var actionControls = new[] { addButton, stopAllButton, emergencyButton };
         var layoutQueued = false;
         var arranging = false;
-        bool? stackedLayout = null;
+        var arrangedColumns = 0;
         void ArrangeHeader(bool force = false)
         {
             var width = header.ClientSize.Width;
-            if (arranging || header.IsDisposed || header.Disposing || (!force && arrangedWidth == width)) { return; }
+            if (arranging || header.IsDisposed || header.Disposing || (!force && arrangedSize == header.ClientSize)) { return; }
 
             arranging = true;
-            arrangedWidth = width;
+            arrangedSize = header.ClientSize;
             header.SuspendLayout();
             try
             {
@@ -635,15 +622,13 @@ public sealed class MainForm : Form
                 static int LabelHeight(Label label) =>
                     Measure(label, "音源").Height + label.Margin.Vertical;
 
-                foreach (var (button, caption) in new[]
+                int ButtonWidth(Button button)
                 {
-                    (modeButton, modeButton.Text), (startButton, "一時停止"), (resetButton, resetButton.Text),
-                    (addButton, addButton.Text), (stopAllButton, StopAllFadeCaption), (emergencyButton, emergencyButton.Text)
-                })
-                {
-                    var text = Measure(button, caption);
-                    button.Size = new Size(text.Width + Scale(18), Math.Max(Scale(32), text.Height + Scale(10)));
+                    var caption = button == startButton ? "一時停止" : button == stopAllButton ? StopAllFadeCaption : button.Text;
+                    return Measure(button, caption).Width + Scale(18);
                 }
+
+                int ButtonHeight(Button button) => Measure(button, "音源").Height + Scale(10);
 
                 var spinnerWidth = masterVolumeValue.Controls.Cast<Control>().First(control => control is not TextBoxBase).Width;
                 var numericText = 888.88888m.ToString(CultureInfo.CurrentCulture);
@@ -653,41 +638,85 @@ public sealed class MainForm : Form
                 masterVolumeControl.Height = Scale(26);
                 var muteText = Measure(masterMuteControl, "ミュート中");
                 masterMuteControl.Height = Math.Max(Scale(28), muteText.Height + Scale(8));
-                masterPanel.ColumnStyles[3].Width = muteText.Width + Scale(16) + masterMuteControl.Margin.Horizontal;
+                masterPanel.ColumnStyles[4].Width = muteText.Width + Scale(16) + masterMuteControl.Margin.Horizontal;
                 var masterWidth = OuterWidth(masterVolumeValue) + masterUnit.GetPreferredSize(Size.Empty).Width + masterUnit.Margin.Horizontal
-                    + Scale(88) + masterVolumeControl.Margin.Horizontal + (int)masterPanel.ColumnStyles[3].Width + masterPanel.Margin.Horizontal;
-                masterPanel.RowStyles[0].Height = LabelHeight(masterCaption);
-                masterPanel.RowStyles[1].Height = Math.Max(Scale(34), new[]
+                    + Scale(88) + masterVolumeControl.Margin.Horizontal + (int)masterPanel.ColumnStyles[4].Width + masterPanel.Margin.Horizontal;
+                masterWidth += masterCaption.GetPreferredSize(Size.Empty).Width + masterCaption.Margin.Horizontal;
+                var masterHeight = Math.Max(Scale(34), new[]
                 {
-                    OuterHeight(masterVolumeControl), masterVolumeValue.PreferredHeight + masterVolumeValue.Margin.Vertical,
+                    LabelHeight(masterCaption), OuterHeight(masterVolumeControl),
+                    masterVolumeValue.PreferredHeight + masterVolumeValue.Margin.Vertical,
                     LabelHeight(masterUnit), OuterHeight(masterMuteControl)
-                }.Max());
-                var masterHeight = (int)(masterPanel.RowStyles[0].Height + masterPanel.RowStyles[1].Height) + masterPanel.Margin.Vertical;
+                }.Max()) + masterPanel.Margin.Vertical;
 
                 clockValue.MinimumSize = new Size(Measure(clockValue, "88:88:88").Width, 0);
                 clockMode.MinimumSize = new Size(Measure(clockMode, "SW 計測中").Width, 0);
                 clockPanel.RowStyles[0].Height = Math.Max(LabelHeight(clockValue), LabelHeight(clockMode));
-                clockPanel.RowStyles[1].Height = new[] { modeButton, startButton, resetButton }.Max(OuterHeight);
                 var readoutWidth = clockValue.MinimumSize.Width + clockValue.Margin.Horizontal
                     + clockMode.MinimumSize.Width + clockMode.Margin.Horizontal;
-                var clockWidth = Math.Max(readoutWidth, new[] { modeButton, startButton, resetButton }.Sum(OuterWidth))
+                var available = width - header.Padding.Horizontal;
+                var clockWidths = clockControls.Select(ButtonWidth).ToArray();
+                var actionWidths = actionControls.Select(ButtonWidth).ToArray();
+                var clockMinimum = Math.Max(readoutWidth, clockWidths.Sum() + clockControls.Sum(b => b.Margin.Horizontal))
                     + clockPanel.Margin.Horizontal;
-                var clockHeight = (int)(clockPanel.RowStyles[0].Height + clockPanel.RowStyles[1].Height)
-                    + clockPanel.Margin.Vertical;
-                var actionHeight = new[] { addButton, stopAllButton, emergencyButton }.Max(OuterHeight) + actions.Margin.Vertical;
-                projectPanel.RowStyles[0].Height = LabelHeight(projectName);
-                projectPanel.RowStyles[1].Height = LabelHeight(_saveStateLabel);
-                projectPanel.RowStyles[2].Height = LabelHeight(deviceName);
-                var projectHeight = (int)projectPanel.RowStyles.Cast<RowStyle>().Sum(row => row.Height) + projectPanel.Margin.Vertical;
-                var stacked = width < masterWidth + clockWidth + Scale(135) + header.Padding.Horizontal;
-                if (stackedLayout != stacked)
+                var actionMinimum = actionWidths.Sum() + actionControls.Sum(b => b.Margin.Horizontal) + actions.Margin.Horizontal;
+                _minimumHeaderWidth = Math.Max(masterWidth, Math.Max(clockMinimum, actionMinimum - Scale(36)))
+                    + header.Padding.Horizontal + header.Margin.Horizontal;
+                var surplus = available - masterWidth - clockMinimum - Scale(135);
+                var columns = surplus >= 0 ? 3 : available >= masterWidth + clockMinimum ? 2 : 1;
+                var clockSpace = columns switch
                 {
-                    stackedLayout = stacked;
+                    1 => available - clockMinimum,
+                    2 => available - masterWidth - clockMinimum,
+                    _ => surplus
+                };
+                var actionSpace = available - actionMinimum;
+                // Unusually wide typefaces still need room for the full fade caption.
+                if (actionSpace < 0)
+                {
+                    var trim = Math.Min(Scale(12), (-actionSpace + 2) / 3);
+                    for (var i = 0; i < actionWidths.Length; i++) { actionWidths[i] -= trim; }
+                }
+                projectPanel.RowStyles[0].Height = LabelHeight(projectName);
+                projectPanel.RowStyles[1].Height = LabelHeight(deviceName);
+                var projectHeight = (int)projectPanel.RowStyles.Cast<RowStyle>().Sum(row => row.Height) + projectPanel.Margin.Vertical;
+
+                projectPanel.Height = projectHeight - projectPanel.Margin.Vertical;
+
+                // Derive the splitter floor from width and text only. Dragging must never raise its own minimum.
+                var wide = Math.Clamp((available - Scale(500)) / 65, 0, Scale(12));
+                var clockBase = Math.Max(Scale(34), clockControls.Max(ButtonHeight)) + wide / 2;
+                var actionBase = Math.Max(Scale(38), actionControls.Max(ButtonHeight)) + wide;
+                var clockHeight = (int)clockPanel.RowStyles[0].Height + clockBase
+                    + modeButton.Margin.Vertical + clockPanel.Margin.Vertical;
+                var actionHeight = actionBase + addButton.Margin.Vertical + actions.Margin.Vertical;
+                int ContentHeight(int clock) => columns switch
+                {
+                    1 => projectHeight + masterHeight + clock,
+                    2 => Math.Max(projectHeight + masterHeight, clock),
+                    _ => Math.Max(projectHeight, Math.Max(masterHeight, clock))
+                };
+                _minimumHeaderHeight = ContentHeight(clockHeight) + actionHeight + header.Padding.Vertical + header.Margin.Vertical;
+                var extra = Math.Clamp((header.Height + header.Margin.Vertical - _minimumHeaderHeight) / 3, 0, Scale(18));
+                var clockGrowth = Math.Clamp(Math.Min(clockSpace / 3, wide * 2 + extra), 0, Scale(44));
+                var actionGrowth = Math.Clamp(Math.Min(actionSpace / 3, Scale(8) + wide * 3 + extra), 0, Scale(64));
+                for (var i = 0; i < clockControls.Length; i++)
+                {
+                    clockControls[i].Size = new Size(clockWidths[i] + clockGrowth, clockBase + extra * 2 / 3);
+                    actionControls[i].Size = new Size(actionWidths[i] + actionGrowth, actionBase + extra);
+                }
+                clockPanel.RowStyles[1].Height = OuterHeight(modeButton);
+                clockHeight += extra * 2 / 3;
+                actionHeight += extra;
+                var clockWidth = Math.Max(readoutWidth, clockControls.Sum(OuterWidth)) + clockPanel.Margin.Horizontal;
+                if (arrangedColumns != columns)
+                {
+                    arrangedColumns = columns;
                     header.Controls.Clear();
                     header.ColumnStyles.Clear();
                     header.RowStyles.Clear();
-                    header.ColumnCount = stacked ? 1 : 3;
-                    header.RowCount = stacked ? 4 : 2;
+                    header.ColumnCount = columns;
+                    header.RowCount = 5 - columns;
                     header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
                     for (var column = 1; column < header.ColumnCount; column++)
                     {
@@ -700,29 +729,35 @@ public sealed class MainForm : Form
                     }
 
                     header.Controls.Add(projectPanel, 0, 0);
-                    header.Controls.Add(masterPanel, stacked ? 0 : 1, stacked ? 1 : 0);
-                    header.Controls.Add(clockPanel, stacked ? 0 : 2, stacked ? 2 : 0);
-                    header.Controls.Add(actions, 0, stacked ? 3 : 1);
-                    header.SetColumnSpan(actions, header.ColumnCount);
+                    header.Controls.Add(masterPanel, columns == 3 ? 1 : 0, columns == 3 ? 0 : 1);
+                    header.Controls.Add(clockPanel, columns - 1, columns == 1 ? 2 : 0);
+                    header.SetRowSpan(clockPanel, columns == 2 ? 2 : 1);
+                    header.Controls.Add(actions, 0, header.RowCount - 1);
+                    header.SetColumnSpan(actions, columns);
                 }
 
-                if (stacked)
+                if (columns == 1)
                 {
                     header.RowStyles[0].Height = projectHeight;
                     header.RowStyles[1].Height = masterHeight;
                     header.RowStyles[2].Height = clockHeight;
                     header.RowStyles[3].Height = actionHeight;
                 }
+                else if (columns == 2)
+                {
+                    header.ColumnStyles[1].Width = clockWidth;
+                    header.RowStyles[0].Height = projectHeight;
+                    header.RowStyles[1].Height = ContentHeight(clockHeight) - projectHeight;
+                    header.RowStyles[2].Height = actionHeight;
+                }
                 else
                 {
-                    header.ColumnStyles[1].Width = masterWidth;
+                    header.ColumnStyles[1].Width = masterWidth + Math.Min(Scale(140), Math.Max(0, surplus - clockGrowth * 3) / 2);
                     header.ColumnStyles[2].Width = clockWidth;
-                    header.RowStyles[0].Height = Math.Max(projectHeight, Math.Max(masterHeight, clockHeight));
+                    header.RowStyles[0].Height = ContentHeight(clockHeight);
                     header.RowStyles[1].Height = actionHeight;
                 }
 
-                _minimumHeaderHeight = (int)header.RowStyles.Cast<RowStyle>().Sum(row => row.Height)
-                    + header.Padding.Vertical + header.Margin.Vertical;
                 if (header.Parent is TableLayoutPanel parent)
                 {
                     ApplyHeaderHeight(parent);
@@ -747,7 +782,7 @@ public sealed class MainForm : Form
         }
 
         foreach (var control in new Control[] { masterCaption, masterVolumeValue, masterUnit, masterMuteControl,
-            clockValue, clockMode, projectName, _saveStateLabel, deviceName, addButton, stopAllButton,
+            clockValue, clockMode, projectName, deviceName, addButton, stopAllButton,
             modeButton, startButton, resetButton, emergencyButton })
         {
             control.FontChanged += (_, _) => ArrangeHeader(force: true);
@@ -757,7 +792,6 @@ public sealed class MainForm : Form
         header.SizeChanged += (_, _) => ArrangeHeader();
         header.ParentChanged += (_, _) => ArrangeHeader(force: true);
         header.HandleCreated += (_, _) => ArrangeHeader(force: true);
-        header.Disposed += (_, _) => _headerToolTip.Dispose();
 
         addButton.Click += (_, _) => AddSoundsWithDialog();
         stopAllButton.Click += (_, _) => StopAll();
@@ -823,7 +857,7 @@ public sealed class MainForm : Form
         Dock = DockStyle.Fill,
         AutoEllipsis = true,
         TextAlign = ContentAlignment.MiddleLeft,
-        Font = UiTheme.CreateFont(size, style)
+        Font = UiTheme.RoleFont(size, style)
     };
 
     private static FlowLayoutPanel HeaderGroup(AnchorStyles anchor) => new()
@@ -841,7 +875,7 @@ public sealed class MainForm : Form
         BackColor = color,
         UseVisualStyleBackColor = false,
         Margin = new Padding(4),
-        Font = UiTheme.CreateFont(10F, FontStyle.Bold)
+        Font = UiTheme.RoleFont(10F, FontStyle.Bold)
     };
 
     private bool CanEditProject()
@@ -2249,7 +2283,7 @@ public sealed class MainForm : Form
         if (_outputBinding is { } current && !current.Matches(snapshot)) { await MarkOutputChanged(current); }
         var legacyCandidate = _outputPreference.FindLegacyCandidate(openingProject.Settings.OutputDevice, snapshot);
         using var dialog = new SettingsDialog(openingProject.Settings, snapshot.Devices,
-            _outputUnavailable || snapshot.Devices.Count == 0, _outputPreference.SelectionId, legacyCandidate);
+            _outputUnavailable || snapshot.Devices.Count == 0, _outputPreference.SelectionId, legacyCandidate, _uiPreferences?.Font);
         dialog.ConfigureOutputRefresh(snapshot, async () =>
         {
             var refreshed = await CaptureOutputSnapshotAsync("settings_refresh");
@@ -2264,6 +2298,19 @@ public sealed class MainForm : Form
         }
         await _manualEmergencyStopTask;
         if (IsDisposed || Disposing || !ReferenceEquals(openingProject, _projectManager.Current) || !CanEditProject()) { return; }
+
+        if (dialog.FontChangedByUser && _uiPreferences is not null)
+        {
+            var preference = dialog.SelectedFont;
+            try { await Task.Run(() => _uiPreferences.SaveFont(preference)); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                _logger.Error("UIフォントを保存できませんでした。", exception);
+                if (!IsDisposed) { SetStatus("設定を保存できませんでした。保存フォルダを確認してください。", true); }
+                return;
+            }
+            if (IsDisposed || Disposing || !ReferenceEquals(openingProject, _projectManager.Current) || !CanEditProject()) { return; }
+        }
 
         snapshot = dialog.OutputSnapshot ?? snapshot;
         var settings = _projectManager.Current.Settings;
@@ -2302,6 +2349,7 @@ public sealed class MainForm : Form
             projectName,
             themeColor,
             dialog.DetailedLogging) || settings.ExclusiveGroups != dialog.ExclusiveGroups;
+        if (dialog.FontChangedByUser && !changed && !dialog.OutputSelectionExplicit) { return; }
         settings.BackgroundInput = dialog.BackgroundInput;
         settings.SilentLoop = dialog.SilentLoop;
         settings.FadeOutOnStop = dialog.FadeOutOnStop;
@@ -2830,7 +2878,6 @@ public sealed class MainForm : Form
             _outputNeedsReselection = false;
             _deviceLabel.Text = string.Equals(configuredId, "default", StringComparison.OrdinalIgnoreCase)
                 ? $"出力: 既定 → {binding.Device.Name}" : $"出力: {binding.Device.Name}";
-            _headerToolTip.SetToolTip(_deviceLabel, _deviceLabel.Text);
             return true;
         }
         catch (Exception exception)
@@ -2949,7 +2996,6 @@ public sealed class MainForm : Form
     {
         const string guidance = "このPCで出力先を選び直してください。";
         _deviceLabel.Text = "出力: 要再選択";
-        _headerToolTip.SetToolTip(_deviceLabel, $"{guidance} クリックで設定を開きます。");
         SetStatus($"{guidance} {detail}", true);
     }
 
@@ -3121,10 +3167,8 @@ public sealed class MainForm : Form
         _projectLabel.Text = $"{_projectManager.Current.Project.Name}{dirty}";
         var path = _projectManager.CurrentPath;
         var fileName = path is null ? "未保存" : Path.GetFileName(path);
-        _saveStateLabel.Text = path is null ? "未保存" : _projectManager.IsDirty ? "変更あり" : "保存済み";
         var lockState = _editingLocked ? " [編集ロック]" : string.Empty;
         Text = $"pondex — {_projectManager.Current.Project.Name} [{fileName}]{dirty}{lockState}";
-        _headerToolTip.SetToolTip(_projectLabel, path ?? "まだ保存されていないプロジェクトです。");
         _stopAllButton.Text = _projectManager.Current.Settings.FadeOutOnStopAll
             ? StopAllFadeCaption : StopAllImmediateCaption;
     }
@@ -3293,7 +3337,6 @@ public sealed class MainForm : Form
         _globalHook.KeyChanged -= OnGlobalKeyChanged;
         _clockTimer.Stop();
         _clockTimer.Dispose();
-        _headerToolTip.Dispose();
         Application.RemoveMessageFilter(_messageFilter);
         _globalHook.Dispose();
         _audioEngine.StopAll();

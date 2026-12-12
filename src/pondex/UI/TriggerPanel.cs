@@ -38,7 +38,7 @@ public sealed class TriggerPanel : UserControl
             ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle
             {
                 BackColor = Color.FromArgb(225, 231, 237),
-                Font = UiTheme.CreateFont(10F, FontStyle.Bold),
+                Font = UiTheme.RoleFont(10F, FontStyle.Bold),
                 Alignment = DataGridViewContentAlignment.MiddleLeft
             },
             EnableHeadersVisualStyles = false

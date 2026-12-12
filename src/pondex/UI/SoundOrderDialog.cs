@@ -40,7 +40,7 @@ public sealed class SoundOrderDialog : Form
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.Controls.Add(new Label
         {
-            Text = "音源を選んで移動します。複数列表示でも、この順に左から右、次の行へ並びます。\n「適用」するまで元の並び順は変わりません。Alt＋↑／↓でも移動できます。",
+            Text = "「適用」するまで元の並び順は変わりません。",
             AutoSize = true,
             Dock = DockStyle.Fill,
             Margin = new Padding(0, 0, 0, 10)

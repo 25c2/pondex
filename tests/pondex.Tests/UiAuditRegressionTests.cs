@@ -65,6 +65,11 @@ public sealed class UiAuditRegressionTests
         Application.DoEvents();
         foreach (var button in Descendants(dialog).OfType<Button>())
         {
+            if (button.Text == "標準に戻す")
+            {
+                dialog.Controls.OfType<Panel>().Single(panel => panel.AutoScroll).ScrollControlIntoView(button);
+                Application.DoEvents();
+            }
             var bounds = dialog.RectangleToClient(button.RectangleToScreen(button.ClientRectangle));
             Assert.True(dialog.ClientRectangle.Contains(bounds), $"{button.Text}: {bounds}");
             Assert.True(button.Parent!.Height >= button.Bottom);
@@ -76,6 +81,14 @@ public sealed class UiAuditRegressionTests
             var displays = Descendants(dialog).OfType<ComboBox>().Select(combo => combo.GetItemText(combo.SelectedItem)).ToArray();
             Assert.Contains("指定時刻", displays);
             Assert.Contains("再生", displays);
+        }
+        else
+        {
+            var group = Descendants(dialog).OfType<CheckBox>().Single(check => check.Text.Contains("Group", StringComparison.Ordinal));
+            scroll.ScrollControlIntoView(group);
+            Application.DoEvents();
+            Assert.True(group.Width >= group.GetPreferredSize(Size.Empty).Width);
+            Assert.True(scroll.ClientRectangle.Contains(scroll.RectangleToClient(group.RectangleToScreen(group.ClientRectangle))));
         }
     });
 

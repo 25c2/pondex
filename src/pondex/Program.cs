@@ -17,7 +17,6 @@ internal static class Program
         var smokeTest = args.Contains("--smoke-test", StringComparer.OrdinalIgnoreCase);
         if (smokeTest) { Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException, threadScope: true); }
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
-        Application.SetDefaultFont(UiTheme.CreateFont(10F));
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
 
@@ -29,6 +28,7 @@ internal static class Program
             ? null : new OutputDevicePreferences(Path.Combine(userDirectory, "Audio"));
         var storage = AppStoragePaths.Resolve(AppContext.BaseDirectory, userDirectory, Path.GetTempPath());
         var uiPreferences = new UiPreferences(Path.Combine(userDirectory, "UI"));
+        UiTheme.InitializeFonts(uiPreferences.Font);
         var (logger, logDirectory, localLogFailed) = CreateLogger(storage,
             uiPreferences.UseLocalLogs ? Path.Combine(userDirectory, "Logs") : null);
         logger.Info($"pondexを起動しました。ログ: {logger.CurrentLogPath}");
@@ -153,6 +153,7 @@ internal static class Program
         }
         finally
         {
+            UiTheme.DisposeFonts();
             logger.Info("pondexを終了しました。");
             logger.DisposeAsync().AsTask().GetAwaiter().GetResult();
         }

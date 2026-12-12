@@ -32,7 +32,7 @@ public sealed class SoundCard : UserControl
     private CheckBox _fadeOutCheck = null!;
     private NumericUpDown _fadeOutValue = null!;
     private readonly Dictionary<Control, object> _editSnapshots = [];
-    private readonly ToolTip _toolTip = new();
+    private ToolTip? _fileTip;
     private PlaybackState _state;
     private bool _suppressVolumeChanged;
     private bool _normalizingKey;
@@ -91,11 +91,9 @@ public sealed class SoundCard : UserControl
             Text = sound.Name,
             Dock = DockStyle.Fill,
             AutoEllipsis = true,
-            Font = new Font(Font, FontStyle.Bold),
+            Font = UiTheme.RoleFont(10, FontStyle.Bold),
             TextAlign = ContentAlignment.MiddleLeft
         };
-        _toolTip.SetToolTip(_nameLabel, _nameLabel.Text);
-        _nameLabel.TextChanged += (_, _) => _toolTip.SetToolTip(_nameLabel, _nameLabel.Text);
         _stateLabel = new Label
         {
             Text = "停止中",
@@ -286,8 +284,6 @@ public sealed class SoundCard : UserControl
         RegisterEditor(_volumeValue);
         RegisterBackgroundFocusTargets(this);
 
-        _toolTip.SetToolTip(_volumeTrack, "通常は0～100%。再生調整で限界突破を許可すると200%まで使えます。右クリックで音量フェード。");
-        _toolTip.SetToolTip(_volumeValue, "通常は0～100%。限界突破時は200%まで。右クリックで100%（標準）へ戻せます。");
         UpdateSummary();
         _pauseButton.SizeChanged += (_, _) => FitPauseButtonText();
         _pauseButton.FontChanged += (_, _) => FitPauseButtonText();
@@ -395,6 +391,14 @@ public sealed class SoundCard : UserControl
                 Width = 280,
                 TabStop = false
             };
+            _fileText.MouseEnter += (_, _) =>
+            {
+                var text = _fileText.Text;
+                var clipped = TextRenderer.MeasureText(text, _fileText.Font).Width > _fileText.ClientSize.Width;
+                if (clipped) { _fileTip ??= new ToolTip(); }
+                var tip = clipped ? text : string.Empty;
+                if (_fileTip is not null && _fileTip.GetToolTip(_fileText) != tip) { _fileTip.SetToolTip(_fileText, tip); }
+            };
             var filePanel = new FlowLayoutPanel
             {
                 AutoSize = true,
@@ -419,17 +423,7 @@ public sealed class SoundCard : UserControl
             _detailsContent.Controls.Add(deleteButton);
             var playbackSettingsButton = new Button { Text = "再生調整…", AutoSize = true, Height = 28 };
             playbackSettingsButton.Click += (_, _) => ShowPlaybackSettings();
-            var memoButton = new Button { Text = "メモ…", AutoSize = true, Height = 28 };
-            memoButton.Click += (_, _) => EditMemo();
             _detailsContent.Controls.Add(playbackSettingsButton);
-            _detailsContent.Controls.Add(memoButton);
-            _toolTip.SetToolTip(playbackSettingsButton, "再生を止めずに速度・音程・Panを変更します。");
-            _toolTip.SetToolTip(_keyText, "空白は使用できません。A、2、F1などのキー名を入力します。");
-            _toolTip.SetToolTip(_panValue, "-100で左、0で中央、+100で右。右クリックで中央へ戻せます。");
-            _toolTip.SetToolTip(_loopStart, "初回は0秒から再生し、音源末尾に達したときに戻る位置です。音源長以上なら先頭へ戻ります。");
-            _toolTip.SetToolTip(_fadeInCheck, "再生開始時に、無音から設定音量まで指定秒数で上げます。");
-            _toolTip.SetToolTip(_fadeOutCheck, "停止時に、指定秒数で音量を下げてから停止します。");
-            _toolTip.SetToolTip(deleteButton, "音声ファイル自体は削除せず、このプロジェクトから登録だけを削除します。");
 
             browseButton.Click += (_, _) => { if (!_editingLocked) { FileBrowseRequested?.Invoke(this, EventArgs.Empty); } };
             deleteButton.Click += (_, _) => { if (!_editingLocked) { DeleteRequested?.Invoke(this, EventArgs.Empty); } };
@@ -532,8 +526,8 @@ public sealed class SoundCard : UserControl
             _ => ("停止中", _darkMode ? Color.FromArgb(58, 62, 67) : SystemColors.Control)
         };
         _stateLabel.ForeColor = _darkMode ? Color.FromArgb(238, 240, 242) : SystemColors.ControlText;
-        _toolTip.SetToolTip(_stateLabel, state is PlaybackState.Missing or PlaybackState.Failed
-            ? "失敗の詳細はログを確認してください。" : _stateLabel.Text);
+        _stateLabel.AccessibleDescription = state is PlaybackState.Missing or PlaybackState.Failed
+            ? "失敗の詳細はログを確認してください。" : null;
         FitPauseButtonText();
     }
 
@@ -544,12 +538,8 @@ public sealed class SoundCard : UserControl
         _pauseButton.AccessibleName = $"{Sound.Name}を{(_state == PlaybackState.Paused ? "再開" : "一時停止")}";
         _pauseButton.Text = _state == PlaybackState.Paused ? "▶ 再開"
             : (_pauseButton.ClientSize.Width < pauseTextWidth ? "Ⅱ 休止" : "Ⅱ 一時停止");
-        _toolTip.SetToolTip(_pauseButton, _state switch
-        {
-            PlaybackState.Paused => "再生を再開",
-            PlaybackState.CheckingOutput or PlaybackState.Preparing => "保留中の再生を取り消す",
-            _ => "一時停止"
-        });
+        _pauseButton.AccessibleDescription = _state is PlaybackState.CheckingOutput or PlaybackState.Preparing
+            ? "保留中の再生を取り消す" : null;
     }
 
     internal void EndEditing() => _detailsButton.Focus();
@@ -568,7 +558,7 @@ public sealed class SoundCard : UserControl
         if (disposing)
         {
             _loopProbe?.Cancel();
-            _toolTip.Dispose();
+            _fileTip?.Dispose();
         }
 
         base.Dispose(disposing);
@@ -581,7 +571,7 @@ public sealed class SoundCard : UserControl
         BackColor = color,
         UseVisualStyleBackColor = false,
         Margin = new Padding(4),
-        Font = UiTheme.CreateFont(10F, FontStyle.Bold)
+        Font = UiTheme.RoleFont(10F, FontStyle.Bold)
     };
 
     private static void AddLabeled(FlowLayoutPanel panel, string text, Control control) =>
@@ -765,52 +755,6 @@ public sealed class SoundCard : UserControl
         UpdateSummary();
         _playbackDialog?.UpdateValues(Sound);
         DefinitionChanged?.Invoke(this, EventArgs.Empty);
-    }
-
-    private void EditMemo()
-    {
-        if (_editingLocked) { return; }
-
-        using var dialog = new Form
-        {
-            Text = "メモ",
-            ClientSize = new Size(420, 160),
-            MinimumSize = new Size(300, 160),
-            AutoScaleMode = AutoScaleMode.Dpi,
-            StartPosition = FormStartPosition.CenterParent,
-            MaximizeBox = false,
-            MinimizeBox = false,
-            ShowInTaskbar = false,
-            Padding = new Padding(12)
-        };
-        DpiWindowHelper.Attach(dialog);
-        var input = new TextBox
-        {
-            AccessibleName = "メモ",
-            Dock = DockStyle.Fill,
-            Multiline = true,
-            MaxLength = ProjectLimits.MaxMemoLength,
-            Text = Sound.Memo
-        };
-        var buttons = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Bottom,
-            FlowDirection = FlowDirection.RightToLeft,
-            AutoSize = true,
-            Padding = new Padding(0, 6, 0, 0)
-        };
-        var cancel = new Button { Text = "キャンセル", DialogResult = DialogResult.Cancel, AutoSize = true };
-        var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, AutoSize = true };
-        buttons.Controls.AddRange([cancel, ok]);
-        dialog.Controls.AddRange([input, buttons]);
-        dialog.AcceptButton = ok;
-        dialog.CancelButton = cancel;
-        UiTheme.Apply(dialog, _darkMode);
-        if (dialog.ShowDialog(FindForm()) == DialogResult.OK && !_editingLocked && Sound.Memo != input.Text)
-        {
-            Sound.Memo = input.Text;
-            DefinitionChanged?.Invoke(this, EventArgs.Empty);
-        }
     }
 
     private void ShowPlaybackSettings()
@@ -1024,7 +968,6 @@ public sealed class SoundCard : UserControl
         var detail = $"キー: {DisplayOrDash(Sound.Key)}\nグループ: {DisplayOrDash(Sound.Group)}";
         _summaryLabel.AccessibleName = "キーとグループ";
         _summaryLabel.AccessibleDescription = detail;
-        _toolTip.SetToolTip(_summaryLabel, detail);
     }
 
     private static string DisplayOrDash(string value) => string.IsNullOrWhiteSpace(value) ? "—" : value;

@@ -1,11 +1,25 @@
 using pondex.Audio;
 using pondex.Project;
+using pondex.Utility;
 
 namespace pondex.UI;
 
 public sealed class SettingsDialog : Form
 {
-    private readonly ToolTip _toolTip = new();
+    private readonly ComboBox _fontFamily = new() { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, AccessibleName = "UIフォント" };
+    private readonly NumericUpDown _fontSize = new()
+    {
+        Minimum = UiFontPreference.Minimum,
+        Maximum = UiFontPreference.Maximum,
+        Width = 64,
+        AccessibleName = "基本文字サイズ"
+    };
+    private readonly Label _preview = new() { Text = "音源  Playback  123", AutoSize = true, Anchor = AnchorStyles.Left };
+    private readonly UiFontPreference _initialFont;
+    private Font? _previewFont;
+    internal UiFontPreference SelectedFont => new(_fontFamily.SelectedItem as string ?? _initialFont.Family, (int)_fontSize.Value);
+    internal bool FontChangedByUser => _initialFont != SelectedFont;
+
     private readonly ComboBox _deviceCombo;
     private readonly Button _refreshDevices;
     private readonly Button _okButton;
@@ -35,10 +49,11 @@ public sealed class SettingsDialog : Form
     }
 
     internal SettingsDialog(ProjectSettings settings, IReadOnlyList<AudioDeviceInfo> devices, bool requireOutputSelection,
-        string? outputId, AudioOutputBinding? legacyCandidate)
+        string? outputId, AudioOutputBinding? legacyCandidate, UiFontPreference? font = null)
     {
         Text = "設定";
         _initialSettings = settings;
+        _initialFont = UiTheme.ResolveFont(font ?? UiTheme.CurrentFont);
         _requireOutputSelection = requireOutputSelection;
         _showingLegacyCandidate = legacyCandidate is not null;
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -46,7 +61,7 @@ public sealed class SettingsDialog : Form
         StartPosition = FormStartPosition.CenterParent;
         MaximizeBox = false;
         MinimizeBox = false;
-        ClientSize = new Size(560, 550);
+        ClientSize = new Size(610, 620);
         MinimumSize = new Size(440, 300);
         DpiWindowHelper.Attach(this);
 
@@ -57,22 +72,14 @@ public sealed class SettingsDialog : Form
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Padding = new Padding(14),
             ColumnCount = 2,
-            RowCount = 11
+            RowCount = 14
         };
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150));
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        for (var row = 0; row < root.RowCount; row++)
+        {
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        }
 
         _projectNameText = new TextBox { Text = string.Empty, Dock = DockStyle.Fill, MaxLength = ProjectLimits.MaxNameLength };
         _themeColorText = new TextBox { Text = "#202020", Width = 100, MaxLength = ProjectLimits.MaxThemeColorLength };
@@ -114,7 +121,7 @@ public sealed class SettingsDialog : Form
             _deviceCombo.AccessibleName = "出力デバイスを選び直す";
         }
 
-        var outputControls = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
+        var outputControls = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
         outputControls.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         outputControls.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         _refreshDevices = new Button { Text = "更新", AutoSize = true, Anchor = AnchorStyles.Top, Visible = false };
@@ -191,20 +198,55 @@ public sealed class SettingsDialog : Form
         root.Controls.Add(new Label { Text = "配色", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 0, 8);
         root.Controls.Add(_darkModeCheck, 1, 8);
         root.Controls.Add(new Label { Text = "診断", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 0, 9);
-        root.Controls.Add(_detailedLoggingCheck, 1, 9);
+        var loggingRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = Padding.Empty };
+        var logWarning = new Label
+        {
+            Text = "音源パスを含むため、共有前に内容を確認してください。",
+            AutoSize = true,
+            Visible = _detailedLoggingCheck.Checked
+        };
+        _detailedLoggingCheck.CheckedChanged += (_, _) => logWarning.Visible = _detailedLoggingCheck.Checked;
+        loggingRow.Controls.AddRange([_detailedLoggingCheck, logWarning]);
+        root.Controls.Add(loggingRow, 1, 9);
         root.Controls.Add(new Label { Text = "Group", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 0, 10);
         root.Controls.Add(_exclusiveGroupsCheck, 1, 10);
 
-        _toolTip.SetToolTip(_themeColorText, "色を#RRGGBB形式で指定します。例: #202020");
-        _toolTip.SetToolTip(_backgroundInputCheck, "別のアプリを操作中も、音源の割り当てキーを受け付けます。");
-        _toolTip.SetToolTip(_silentLoopCheck, "出力ストリームを維持し、再生の頭切れを防ぎます。");
-        _toolTip.SetToolTip(_fadeOutOnStopCheck, "通常の停止時に、その音源のFade Out設定を使います。");
-        _toolTip.SetToolTip(_fadeOutOnStopAllCheck, "全停止時に、それぞれの音源のFade Out設定を使います。緊急停止は常に即時停止です。");
-        _toolTip.SetToolTip(_exclusiveGroupsCheck, "無印ポン出しくんと同様に、同じGroupで鳴っている音源を停止してから再生します。");
-        _toolTip.SetToolTip(_detailedLoggingCheck, "再生要求・準備時間・停止理由などを記録します。音源パスを含むため、共有前に内容を確認してください。");
+        _fontFamily.Items.AddRange(UiTheme.InstalledFonts());
+        _fontFamily.SelectedItem = _initialFont.Family;
+        _fontSize.Value = _initialFont.Points;
+        var reset = new Button { Text = "標準に戻す", AutoSize = true, Anchor = AnchorStyles.Left };
+        reset.Click += (_, _) =>
+        {
+            _fontFamily.SelectedItem = UiTheme.ResolveFont(UiFontPreference.Default).Family;
+            _fontSize.Value = UiFontPreference.Default.Points;
+        };
+        var sizeRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = Padding.Empty };
+        _fontSize.Anchor = AnchorStyles.Left;
+        sizeRow.Controls.AddRange([_fontSize, new Label { Text = "pt", AutoSize = true, Anchor = AnchorStyles.Left }, reset]);
+        root.Controls.Add(new Label { Text = "UIフォント", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 0, 11);
+        root.Controls.Add(_fontFamily, 1, 11);
+        root.Controls.Add(new Label { Text = "基本文字サイズ", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 0, 12);
+        root.Controls.Add(sizeRow, 1, 12);
+        root.Controls.Add(new Label { Text = "次回起動時に適用", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 0, 13);
+        root.Controls.Add(_preview, 1, 13);
+        foreach (Control control in root.Controls)
+        {
+            control.Margin = new Padding(3);
+            control.TabIndex = root.GetRow(control);
+            if (control is Label label && root.GetColumn(label) == 0)
+            {
+                label.AutoSize = true;
+                label.MinimumSize = new Size(140, 24);
+            }
+            if (control.Dock == DockStyle.None && control is CheckBox or TextBox or NumericUpDown)
+            {
+                control.Anchor = AnchorStyles.Left;
+            }
+        }
+
         _backgroundInputCheck.AccessibleDescription = "他のアプリが前面でも音源の割り当てキーを受け付ける";
         _silentLoopCheck.AccessibleDescription = "無音出力を維持して頭切れを防ぐ";
-        Disposed += (_, _) => _toolTip.Dispose();
+        Disposed += (_, _) => _previewFont?.Dispose();
 
         var buttons = new FlowLayoutPanel
         {
@@ -224,6 +266,7 @@ public sealed class SettingsDialog : Form
         scroll.Controls.Add(root);
         Controls.Add(scroll);
         Controls.Add(buttons);
+        buttons.TabIndex = 1;
         AcceptButton = _okButton;
         CancelButton = cancelButton;
         _projectNameText.TextChanged += (_, _) => UpdateOutputConfirmation();
@@ -234,6 +277,29 @@ public sealed class SettingsDialog : Form
         {
             check.CheckedChanged += (_, _) => UpdateOutputConfirmation();
         }
+        _fontFamily.SelectedIndexChanged += (_, _) => UpdatePreview();
+        _fontSize.ValueChanged += (_, _) => UpdatePreview();
+        UpdatePreview();
+        ClientSize = new Size(ClientSize.Width, root.GetPreferredSize(new Size(ClientSize.Width, 0)).Height + buttons.Height + 12);
+
+        // Reserve the vertical scroll bar even when the initial height fits all rows.
+        void FitMinimumWidth()
+        {
+            var labelWidth = root.GetColumnWidths()[0];
+            var checkWidth = _exclusiveGroupsCheck.GetPreferredSize(Size.Empty).Width + _exclusiveGroupsCheck.Margin.Horizontal;
+            var content = root.Padding.Horizontal + labelWidth + checkWidth + SystemInformation.VerticalScrollBarWidth;
+            MinimumSize = new Size(Math.Max(LogicalToDeviceUnits(440), content + Width - ClientSize.Width), MinimumSize.Height);
+        }
+        Load += (_, _) => FitMinimumWidth();
+        DpiChanged += (_, _) => BeginInvoke(FitMinimumWidth);
+    }
+
+    private void UpdatePreview()
+    {
+        var selected = SelectedFont;
+        var previous = _previewFont;
+        _preview.Font = _previewFont = new Font(selected.Family, selected.Points * UiTheme.TextScale, GraphicsUnit.Point);
+        previous?.Dispose();
         UpdateOutputConfirmation();
     }
 
@@ -326,7 +392,7 @@ public sealed class SettingsDialog : Form
             || FadeOutOnStopAll != _initialSettings.FadeOutOnStopAll || ExclusiveGroups != _initialSettings.ExclusiveGroups
             || DarkMode != _initialSettings.DarkMode || DetailedLogging != _initialSettings.DetailedLogging;
         _okButton.Enabled = OutputSelectionExplicit ? !_refreshingDevices && !_outputRefreshFailed
-            : projectChanged || (!_refreshingDevices && !_outputRefreshFailed && !_requireOutputSelection);
+            : FontChangedByUser || projectChanged || (!_refreshingDevices && !_outputRefreshFailed && !_requireOutputSelection);
     }
 
     internal bool OutputSelectionExplicit { get; private set; }

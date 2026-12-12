@@ -14,7 +14,7 @@ internal sealed class HeaderResizeGrip : Control
         AccessibleDescription = "上下にドラッグ。上下キーでも変更できます。Homeで標準の高さに戻ります。";
         TabStop = true;
         SetStyle(ControlStyles.Selectable | ControlStyles.OptimizedDoubleBuffer | ControlStyles.StandardDoubleClick, true);
-        ContextMenuStrip = new ContextMenuStrip();
+        ContextMenuStrip = new ContextMenuStrip { Font = UiTheme.RoleFont(10), ShowItemToolTips = false };
         ContextMenuStrip.Items.Add("標準の高さに戻す", null, (_, _) => ResetRequested?.Invoke());
     }
 

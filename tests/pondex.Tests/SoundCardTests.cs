@@ -161,38 +161,29 @@ public sealed class SoundCardTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void MemoEditor_PreservesExistingMemoUntilConfirmed(bool confirm) => WinFormsTest.Run(() =>
+    public void Details_PreserveExistingMemoThroughEditAndSave(bool locked) => WinFormsTest.RunAsync(async () =>
     {
-        using var form = new Form { ShowInTaskbar = false, Opacity = 0 };
-        var sound = new SoundDefinition { Memo = "変更前" };
+        using var directory = new TestDirectory();
+        var path = directory.GetPath("memo.pondex");
+        var serializer = new ProjectSerializer();
+        var project = new ProjectModel();
+        const string memo = "変更前のメモ\n2行目";
+        project.Sounds.Add(new SoundDefinition { Memo = memo, File = "音源.wav" });
+        await serializer.SaveAsync(path, serializer.CreateSnapshot(project));
+        var loaded = await serializer.LoadAsync(path);
+        var sound = Assert.Single(loaded.Sounds);
         using var card = new SoundCard(sound);
-        form.Controls.Add(card);
-        form.Show();
-        DetailsButton(card).PerformClick();
-        Assert.DoesNotContain(Descendants(card).OfType<TextBox>(), textBox => textBox.Text == sound.Memo);
-        var memo = Descendants(card).OfType<Button>().Single(button => button.Text == "メモ…");
-        var loaded = string.Empty;
-        var memoMaxLength = 0;
-        var changes = 0;
-        card.DefinitionChanged += (_, _) => changes++;
-        form.BeginInvoke(() =>
+        card.EnsureDetailsCreated();
+        card.SetEditingLocked(locked);
+        Assert.DoesNotContain(Descendants(card), control => control.Text is "メモ…" or memo);
+        if (!locked)
         {
-            var dialog = Application.OpenForms.Cast<Form>().Single(window => window.Text == "メモ");
-            var input = Descendants(dialog).OfType<TextBox>().Single();
-            loaded = input.Text;
-            memoMaxLength = input.MaxLength;
-            input.Text = "変更後";
-            ((Button)(confirm ? dialog.AcceptButton : dialog.CancelButton)!).PerformClick();
-        });
-
-        memo.PerformClick();
-
-        Assert.Equal("変更前", loaded);
-        Assert.Equal(ProjectLimits.MaxMemoLength, memoMaxLength);
-        Assert.Equal(confirm ? "変更後" : "変更前", sound.Memo);
-        Assert.Equal(confirm ? 1 : 0, changes);
-        card.SetEditingLocked(true);
-        Assert.False(memo.Enabled);
+            Descendants(card).OfType<CheckBox>().Single(check => check.Text == "Fade In").Checked = true;
+            Assert.True(sound.FadeIn.Enabled);
+        }
+        Assert.Equal(memo, sound.Memo);
+        await serializer.SaveAsync(path, serializer.CreateSnapshot(loaded));
+        Assert.Equal(memo, Assert.Single((await serializer.LoadAsync(path)).Sounds).Memo);
     });
 
     [Fact]

@@ -2,6 +2,13 @@ using System.Text.Json;
 
 namespace pondex.Utility;
 
+internal readonly record struct UiFontPreference(string Family, int Points)
+{
+    internal const int Minimum = 8;
+    internal const int Maximum = 12;
+    internal static UiFontPreference Default => new("Meiryo UI", 10);
+}
+
 internal sealed class UiPreferences(string directory)
 {
     private readonly object _headerSync = new();
@@ -52,6 +59,12 @@ internal sealed class UiPreferences(string directory)
     {
         get => Read<int>("header-height.json") is >= 1 and <= 4096 and var height ? height : null;
     }
+
+    internal UiFontPreference Font => Read<UiFontPreference>("ui-font.json") is
+    { Points: >= UiFontPreference.Minimum and <= UiFontPreference.Maximum, Family.Length: > 0 and <= 128 } font
+        && !font.Family.Any(char.IsControl) ? font : UiFontPreference.Default;
+
+    internal void SaveFont(UiFontPreference font) => Write("ui-font.json", font);
 
     internal bool UseLocalLogs => Read<bool>("local-logs.json") == true;
 

@@ -21,7 +21,7 @@ internal sealed class HoverStatusStrip : StatusStrip
         if (ReferenceEquals(item, _hoveredItem)) { return; }
 
         ClearHover();
-        if (item is null || string.IsNullOrWhiteSpace(item.ToolTipText)) { return; }
+        if (item is not ToolStripStatusLabel || string.IsNullOrWhiteSpace(item.ToolTipText)) { return; }
         _hoveredItem = item;
         _delay.Start();
     }
@@ -60,6 +60,8 @@ internal sealed class HoverStatusStrip : StatusStrip
 
         var text = item.ToolTipText;
         if (string.IsNullOrWhiteSpace(text)) { return; }
+
+        if (text == item.Text && TextRenderer.MeasureText(text, item.Font).Width <= item.ContentRectangle.Width) { return; }
 
         var tipSize = TextRenderer.MeasureText(text, SystemFonts.StatusFont ?? Font);
         var x = Math.Clamp(item.Bounds.Right - tipSize.Width, 0, Math.Max(0, ClientSize.Width - tipSize.Width));
