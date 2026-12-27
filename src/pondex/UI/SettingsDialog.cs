@@ -49,7 +49,7 @@ public sealed class SettingsDialog : Form
     }
 
     internal SettingsDialog(ProjectSettings settings, IReadOnlyList<AudioDeviceInfo> devices, bool requireOutputSelection,
-        string? outputId, AudioOutputBinding? legacyCandidate, UiFontPreference? font = null)
+        string? outputId, AudioOutputBinding? legacyCandidate, UiFontPreference? font = null, string[]? installedFonts = null)
     {
         Text = "設定";
         _initialSettings = settings;
@@ -74,6 +74,7 @@ public sealed class SettingsDialog : Form
             ColumnCount = 2,
             RowCount = 14
         };
+        root.SuspendLayout();
         root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         for (var row = 0; row < root.RowCount; row++)
@@ -211,7 +212,7 @@ public sealed class SettingsDialog : Form
         root.Controls.Add(new Label { Text = "Group", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 0, 10);
         root.Controls.Add(_exclusiveGroupsCheck, 1, 10);
 
-        _fontFamily.Items.AddRange(UiTheme.InstalledFonts());
+        _fontFamily.Items.AddRange(installedFonts ?? UiTheme.InstalledFonts());
         _fontFamily.SelectedItem = _initialFont.Family;
         _fontSize.Value = _initialFont.Points;
         var reset = new Button { Text = "標準に戻す", AutoSize = true, Anchor = AnchorStyles.Left };
@@ -263,6 +264,7 @@ public sealed class SettingsDialog : Form
         buttons.Controls.Add(cancelButton);
         buttons.Controls.Add(_emergencyStop);
         var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+        root.ResumeLayout(false);
         scroll.Controls.Add(root);
         Controls.Add(scroll);
         Controls.Add(buttons);

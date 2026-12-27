@@ -16,6 +16,14 @@ internal sealed class ThemedFlowLayoutPanel : FlowLayoutPanel
 
     internal async Task WaitForNextBatchAsync()
     {
+        _betweenBatches = true;
+        try { await YieldToTimersAsync(); }
+        finally { _betweenBatches = false; }
+    }
+
+    internal static async Task YieldToTimersAsync()
+    {
+        QueueDueTimer();
         // Posted continuations can starve WM_TIMER. Schedule the next batch
         // at timer priority so paint, input and the safety clock get a turn.
         using var timer = new System.Windows.Forms.Timer { Interval = 1 };
@@ -25,13 +33,8 @@ internal sealed class ThemedFlowLayoutPanel : FlowLayoutPanel
             timer.Stop();
             tick.TrySetResult();
         };
-        _betweenBatches = true;
-        try
-        {
-            timer.Start();
-            await tick.Task;
-        }
-        finally { _betweenBatches = false; }
+        timer.Start();
+        await tick.Task;
     }
 
     internal void QueueViewportUpdate()
@@ -64,16 +67,17 @@ internal sealed class ThemedFlowLayoutPanel : FlowLayoutPanel
                 }
             }
 
-            // Continuous posted work can starve low-priority timers even when
-            // each layout is short. Ask Windows to queue an already-due WM_TIMER.
-            // Leave it on the UI queue for normal dispatch, without pumping here.
-            if (Controls.Count > EagerCardCount)
-            {
-                const uint wmTimer = 0x0113;
-                const uint pmNoRemove = 0;
-                _ = PeekMessage(out _, IntPtr.Zero, wmTimer, wmTimer, pmNoRemove);
-            }
+            if (Controls.Count > EagerCardCount) { QueueDueTimer(); }
         });
+    }
+
+    private static void QueueDueTimer()
+    {
+        // Ask Windows to queue an already-due WM_TIMER ahead of further paint.
+        // Leave it on the UI queue for normal dispatch, without pumping here.
+        const uint wmTimer = 0x0113;
+        const uint pmNoRemove = 0;
+        _ = PeekMessage(out _, IntPtr.Zero, wmTimer, wmTimer, pmNoRemove);
     }
 
     [StructLayout(LayoutKind.Sequential)]

@@ -1371,6 +1371,7 @@ public sealed class MainForm : Form
     {
         var card = new SoundCard(sound, () => _projectManager.ResolveSoundPath(sound));
         card.ApplyDarkMode(_projectManager.Current.Settings.DarkMode);
+        card.DetailsToggled += OnDetailsToggled;
         card.PlayRequested += async (_, _) => await PlaySoundAsync(sound.Id);
         card.StopRequested += (_, _) => StopSound(sound.Id);
         card.PauseRequested += (_, _) => PauseSound(sound.Id);
@@ -1622,6 +1623,9 @@ public sealed class MainForm : Form
         var width = Math.Max(minimumCardWidth, (availableWidth - (columns * gap)) / columns);
         var cards = _soundCards.Values.Where(card => card.Width != width).ToArray();
         if (cards.Length == 0) { return; }
+        // Before Show, finish positioning the cards before the first viewport pass.
+        // Without a WinForms context an await could move the next slice to a worker.
+        var canYield = _soundList.IsHandleCreated && SynchronizationContext.Current is WindowsFormsSynchronizationContext;
         _soundList.SuspendLayout();
         try
         {
@@ -1629,10 +1633,10 @@ public sealed class MainForm : Form
             foreach (var card in cards)
             {
                 if (IsDisposed || Disposing || version != _soundCardResizeVersion) { return; }
-                if (!card.IsDisposed) { card.Width = width; }
-                if (Stopwatch.GetElapsedTime(slice).TotalMilliseconds >= 20)
+                if (!card.IsDisposed) { card.ApplyListWidth(width); }
+                if (canYield && Stopwatch.GetElapsedTime(slice).TotalMilliseconds >= 20)
                 {
-                    await Task.Delay(1);
+                    await ThemedFlowLayoutPanel.YieldToTimersAsync();
                     slice = Stopwatch.GetTimestamp();
                 }
             }
@@ -2282,6 +2286,15 @@ public sealed class MainForm : Form
     {
         if (!CanEditProject()) { return; }
         var openingProject = _projectManager.Current;
+        // Don't chain a modal window's creation onto pending card layout and paint.
+        // Enumerate only font names off-thread, before taking the device snapshot.
+        string[]? fonts = null;
+        if (SynchronizationContext.Current is WindowsFormsSynchronizationContext)
+        {
+            fonts = await Task.Run(UiTheme.InstalledFonts);
+            await ThemedFlowLayoutPanel.YieldToTimersAsync();
+            if (IsDisposed || Disposing || !ReferenceEquals(openingProject, _projectManager.Current) || !CanEditProject()) { return; }
+        }
         AudioDeviceSnapshot snapshot;
         try { snapshot = await CaptureOutputSnapshotAsync("settings_open"); }
         catch (Exception exception)
@@ -2296,7 +2309,7 @@ public sealed class MainForm : Form
         if (_outputBinding is { } current && !current.Matches(snapshot)) { await MarkOutputChanged(current); }
         var legacyCandidate = _outputPreference.FindLegacyCandidate(openingProject.Settings.OutputDevice, snapshot);
         using var dialog = new SettingsDialog(openingProject.Settings, snapshot.Devices,
-            _outputUnavailable || snapshot.Devices.Count == 0, _outputPreference.SelectionId, legacyCandidate, _uiPreferences?.Font);
+            _outputUnavailable || snapshot.Devices.Count == 0, _outputPreference.SelectionId, legacyCandidate, _uiPreferences?.Font, fonts);
         dialog.ConfigureOutputRefresh(snapshot, async () =>
         {
             var refreshed = await CaptureOutputSnapshotAsync("settings_refresh");
@@ -2779,6 +2792,17 @@ public sealed class MainForm : Form
         if (!IsDisposed && !Disposing && !_systemSuspended && version == _outputConfigurationVersion)
         {
             await CheckSelectedDeviceAvailability(force: true);
+        }
+    }
+
+    private void OnDetailsToggled(object? sender, EventArgs e)
+    {
+        // Several synchronous UI commands can run before WM_TIMER. Once the
+        // layout is stable, run the full overdue check, including stall detection.
+        if (_clockTimer.Enabled && _previousClockTick is { } previous
+            && Stopwatch.GetElapsedTime(previous.Timestamp) >= TimeSpan.FromMilliseconds(_clockTimer.Interval))
+        {
+            UpdateClockAndTriggers();
         }
     }
 
@@ -3602,9 +3626,10 @@ public sealed class MainForm : Form
             {
                 if (IsDisposed || Disposing || !ReferenceEquals(project, _projectManager.Current) || _darkMode != darkMode) { return; }
                 if (!card.IsDisposed) { card.ApplyDarkMode(darkMode); }
-                if (Stopwatch.GetElapsedTime(slice).TotalMilliseconds >= 20)
+                if (SynchronizationContext.Current is WindowsFormsSynchronizationContext
+                    && Stopwatch.GetElapsedTime(slice).TotalMilliseconds >= 20)
                 {
-                    await Task.Delay(1);
+                    await ThemedFlowLayoutPanel.YieldToTimersAsync();
                     slice = Stopwatch.GetTimestamp();
                 }
             }

@@ -239,9 +239,8 @@ public sealed class SoundCard : UserControl
         _detailsButton.Click += (_, _) =>
         {
             EnsureDetailsCreated();
-            _detailsPanel.Visible = !_detailsPanel.Visible;
-            _detailsButton.Text = _detailsPanel.Visible ? "詳細 ▲" : "詳細 ▼";
-            UpdatePreferredHeight();
+            ToggleDetails();
+            DetailsToggled?.Invoke(this, EventArgs.Empty);
         };
         var lastDetailsWidth = ClientSize.Width;
         SizeChanged += (_, _) =>
@@ -311,11 +310,28 @@ public sealed class SoundCard : UserControl
         if (specified == BoundsSpecified.None && Parent is ThemedFlowLayoutPanel list)
         {
             FlowTop = y - list.AutoScrollPosition.Y;
+            // A long list can request the same clipped native position on
+            // every flow pass. Keep the logical row above for ScrollToControl.
+            if (y > short.MaxValue && IsHandleCreated && Top == short.MaxValue
+                && x == Left && width == Width && height == Height)
+            {
+                return;
+            }
         }
         base.SetBoundsCore(x, y, width, height, specified);
     }
 
     internal void DeferContent() => _content.Visible = false;
+
+    internal void ApplyListWidth(int width)
+    {
+        // SizeChanged recalculates the expanded fields and the card height.
+        // Lay out the table once both dimensions are final.
+        if (!_detailsPanel.Visible) { Width = width; return; }
+        _content.SuspendLayout();
+        try { Width = width; }
+        finally { _content.ResumeLayout(true); }
+    }
 
     internal void UpdateViewport(Rectangle viewport, bool keepReady)
     {
@@ -560,6 +576,8 @@ public sealed class SoundCard : UserControl
 
     public event EventHandler? DefinitionChanged;
 
+    internal event EventHandler? DetailsToggled;
+
     public event EventHandler? FileBrowseRequested;
 
     public event EventHandler? DeleteRequested;
@@ -760,6 +778,27 @@ public sealed class SoundCard : UserControl
         }
     }
 
+    private void ToggleDetails()
+    {
+        // Showing the editors creates their native windows. Keep each child
+        // from resizing both auto-sized parents while the row is incomplete.
+        _content.SuspendLayout();
+        _detailsPanel.SuspendLayout();
+        try
+        {
+            _detailsContent.SuspendLayout();
+            try { _detailsPanel.Visible = !_detailsPanel.Visible; }
+            finally { _detailsContent.ResumeLayout(false); }
+            _detailsButton.Text = _detailsPanel.Visible ? "詳細 ▲" : "詳細 ▼";
+            UpdatePreferredHeight();
+        }
+        finally
+        {
+            _detailsPanel.ResumeLayout(true);
+            _content.ResumeLayout(true);
+        }
+    }
+
     private void UpdatePreferredHeight()
     {
         if (_updatingHeight) { return; }
@@ -780,10 +819,15 @@ public sealed class SoundCard : UserControl
             // File + browse must fit as a single field even in a three-column card.
             var fileField = _fileText.Parent!.Parent!;
             var otherWidth = fileField.GetPreferredSize(Size.Empty).Width - _fileText.Width;
-            _fileText.Width = Math.Max(40, availableWidth - _detailsContent.Padding.Horizontal
-                - fileField.Margin.Horizontal - otherWidth);
-            _detailsContent.MaximumSize = new Size(availableWidth, 0);
-            _detailsContent.Width = availableWidth;
+            _detailsContent.SuspendLayout();
+            try
+            {
+                _fileText.Width = Math.Max(40, availableWidth - _detailsContent.Padding.Horizontal
+                    - fileField.Margin.Horizontal - otherWidth);
+                _detailsContent.MaximumSize = new Size(availableWidth, 0);
+                _detailsContent.Width = availableWidth;
+            }
+            finally { _detailsContent.ResumeLayout(false); }
             _detailsContent.PerformLayout();
             var detailsHeight = _detailsContent.Controls.Cast<Control>()
                 .Select(control => control.Bottom + control.Margin.Bottom).DefaultIfEmpty(0).Max()

@@ -159,6 +159,80 @@ public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
     });
 
     [Fact]
+    public void SettingsOpening_DeliversOverdueClockBeforeEnteringModalLoop() => WinFormsTest.RunAsync(async () =>
+    {
+        using var directory = new TestDirectory();
+        using var manager = new ProjectManager(new ProjectSerializer());
+        using var engine = new AudioEngine(new Logger(), (_, _) => new Output());
+        var triggers = new TriggerEngine();
+        using var form = CreateForm(manager, engine, triggers, () => Initial, directory.Path);
+        form.Show();
+        await (Task)Field("_outputConfigurationTask").GetValue(form)!;
+        var clock = (System.Windows.Forms.Timer)Field("_clockTimer").GetValue(form)!;
+        var deliveredBeforeDialog = false;
+        clock.Tick += (_, _) =>
+        {
+            if (form.Enabled && !form.OwnedForms.OfType<SettingsDialog>().Any()) { deliveredBeforeDialog = true; }
+        };
+        using var closer = new System.Windows.Forms.Timer { Interval = 25 };
+        var opened = false;
+        closer.Tick += (_, _) =>
+        {
+            var dialog = form.OwnedForms.OfType<SettingsDialog>().SingleOrDefault(window => window.Visible);
+            if (dialog is null) { return; }
+            opened = true;
+            closer.Stop();
+            dialog.DialogResult = DialogResult.Cancel;
+        };
+        closer.Start();
+        // Model a synchronous layout slice with an overdue WM_TIMER.
+        Thread.Sleep(clock.Interval * 2);
+        await (Task)Method("ShowSettings").Invoke(form, null)!;
+        Assert.True(opened);
+        Assert.True(deliveredBeforeDialog);
+        Assert.False(triggers.IsSuspended);
+        form.CloseWithoutSavePromptForSmokeTest();
+    });
+
+    [Fact]
+    public void DetailToggle_ServicesDueEventsAndStillStopsOnAStall() => WinFormsTest.Run(() =>
+    {
+        using var directory = new TestDirectory();
+        using var manager = new ProjectManager(new ProjectSerializer());
+        manager.Current.Sounds.Add(new SoundDefinition { Name = "loop" });
+        var triggers = new TriggerEngine();
+        using var engine = new AudioEngine(new Logger(), (_, _) => new Output());
+        using var form = CreateForm(manager, engine, triggers, () => Initial, directory.Path);
+        Initialize(form);
+        var card = Descendants(form).OfType<SoundCard>().Single();
+        var details = Descendants(card).OfType<Button>().Single(button => button.Text.StartsWith("詳細", StringComparison.Ordinal));
+        var clock = (System.Windows.Forms.Timer)Field("_clockTimer").GetValue(form)!;
+        var fired = 0;
+        triggers.SetTriggers([new TriggerDefinition
+        {
+            TriggerType = TriggerType.StopwatchElapsed,
+            Parameters = new TriggerParameters { Elapsed = TimeSpan.Zero }
+        }]);
+        triggers.TriggerFired += (_, _) => fired++;
+        ((Stopwatch)Field("_stopwatch").GetValue(form)!).Start();
+        clock.Start();
+        // No message pumping between commands. Both paths must check the real gap.
+        Field("_previousClockTick").SetValue(form,
+            (DateTimeOffset.Now.AddSeconds(-1), Stopwatch.GetTimestamp() - Stopwatch.Frequency));
+        details.PerformClick();
+        Assert.Equal(1, fired);
+        Assert.False(triggers.IsSuspended);
+        Method("UpdateClockAndTriggers").Invoke(form, null);
+        Assert.Equal(1, fired);
+        Field("_previousClockTick").SetValue(form,
+            (DateTimeOffset.Now.AddSeconds(-6), Stopwatch.GetTimestamp() - 6 * Stopwatch.Frequency));
+        details.PerformClick();
+        Assert.True(triggers.IsSuspended);
+        Pump((Task)Field("_manualEmergencyStopTask").GetValue(form)!);
+        form.CloseWithoutSavePromptForSmokeTest();
+    });
+
+    [Fact]
     public void ClockTimerGap_SuspendsTriggersAndReportsUiInterruption()
         => WinFormsTest.Run(() =>
         {
@@ -1054,7 +1128,19 @@ public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
         await ((Task)Field("_outputConfigurationTask").GetValue(form)!).WaitAsync(TimeSpan.FromSeconds(45));
         form.Width = 1050;
         await ((Task)Field("_soundCardResizeTask").GetValue(form)!).WaitAsync(TimeSpan.FromSeconds(35));
-        Assert.True(((System.Windows.Forms.Timer)Field("_clockTimer").GetValue(form)!).Enabled);
+        var productClock = (System.Windows.Forms.Timer)Field("_clockTimer").GetValue(form)!;
+        Assert.True(productClock.Enabled);
+        var lastTick = Stopwatch.GetTimestamp();
+        var maxTickGap = TimeSpan.Zero;
+        var ticks = 0;
+        productClock.Tick += (_, _) =>
+        {
+            var now = Stopwatch.GetTimestamp();
+            var gap = Stopwatch.GetElapsedTime(lastTick, now);
+            if (gap > maxTickGap) { maxTickGap = gap; }
+            lastTick = now;
+            ticks++;
+        };
         var list = Descendants(form).OfType<ThemedFlowLayoutPanel>().Single();
         var cards = list.Controls.OfType<SoundCard>().ToArray();
         Assert.Equal(count, cards.Length);
@@ -1108,6 +1194,9 @@ public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
         {
             WinFormsTest.Note($"settings with playback: {count} sounds, trial {trial}, {columns} columns, theme={changeTheme}");
             var previousCueStarts = Volatile.Read(ref cueStarts);
+            var ticksBeforeOpen = ticks;
+            var ticksAtConfirmation = 0;
+            var suspendedAtConfirmation = false;
             var previousSamples = engine.GetSoundSamplesRead(loop.Id);
             var elapsed = new Stopwatch();
             var lastHeartbeat = 0.0;
@@ -1126,6 +1215,8 @@ public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
                 dialogPoll.Stop();
                 try
                 {
+                    ticksAtConfirmation = ticks;
+                    suspendedAtConfirmation = triggers.IsSuspended;
                     var settingsFields = typeof(SettingsDialog);
                     ((NumericUpDown)settingsFields.GetField("_soundListColumns", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(dialog)!).Value = columns;
                     ((CheckBox)settingsFields.GetField("_darkModeCheck", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(dialog)!).Checked = darkMode;
@@ -1162,6 +1253,9 @@ public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
                 measured_columns = measuredColumns,
                 card_width = cards[0].Width,
                 apply_ms = elapsedOnReturn,
+                ticks_before_ok = ticksAtConfirmation - ticksBeforeOpen,
+                suspended_before_ok = suspendedAtConfirmation,
+                product_max_gap_ms = maxTickGap.TotalMilliseconds,
                 heartbeat_max_ms = largestGap,
                 heartbeat_target_met = largestGap < heartbeatTargetMs,
                 planned_ms = eventTime.TotalMilliseconds,
@@ -1184,6 +1278,8 @@ public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
             Assert.Equal(pondex.Audio.PlaybackState.Playing, engine.GetState(loop.Id));
             Assert.True(engine.GetSoundSamplesRead(loop.Id) > previousSamples);
             Assert.InRange(largestGap, 0, heartbeatLimitMs);
+            Assert.False(suspendedAtConfirmation);
+            Assert.True(maxTickGap < TimeSpan.FromSeconds(5));
 
             void RecordHeartbeat()
             {
