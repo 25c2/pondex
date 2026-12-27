@@ -51,6 +51,11 @@ public sealed class LoopProvider : ISampleProvider
             totalRead += read;
         }
 
+        // Avoid feeding invalid floating-point PCM into resampling and pitch history.
+        if (_sourceStream.WaveFormat.Encoding == WaveFormatEncoding.IeeeFloat)
+        {
+            FiniteSamples.Sanitize(buffer.AsSpan(offset, totalRead));
+        }
         return totalRead;
     }
 

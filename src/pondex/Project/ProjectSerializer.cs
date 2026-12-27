@@ -9,6 +9,19 @@ namespace pondex.Project;
 public sealed class ProjectSerializer
 {
     private readonly JsonSerializerOptions _options;
+    private const string TemporaryPrefix = ".pondex-";
+    private const string TemporarySuffix = ".tmp";
+
+    internal static bool IsRecoveryBackup(string path)
+    {
+        var name = Path.GetFileName(path);
+        const string suffix = TemporarySuffix + ".bak";
+        return name.EndsWith(".pondex.bak", StringComparison.OrdinalIgnoreCase)
+            || (name.Length == TemporaryPrefix.Length + 32 + suffix.Length
+                && name.StartsWith(TemporaryPrefix, StringComparison.OrdinalIgnoreCase)
+                && name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
+                && Guid.TryParseExact(name.AsSpan(TemporaryPrefix.Length, 32), "N", out _));
+    }
 
     public ProjectSerializer()
     {
@@ -60,6 +73,7 @@ public sealed class ProjectSerializer
                         CommentHandling = JsonCommentHandling.Skip,
                         MaxDepth = ProjectLimits.MaxJsonDepth
                     });
+                RejectAmbiguousKeys(document.RootElement);
                 model = DeserializeDocument(document.RootElement);
                 model.FileRevision = Convert.ToHexString(SHA256.HashData(bytes));
             }
@@ -119,7 +133,7 @@ public sealed class ProjectSerializer
             Directory.CreateDirectory(directory);
         }
 
-        var tempPath = Path.Combine(directory, $".pondex-{Guid.NewGuid():N}.tmp");
+        var tempPath = Path.Combine(directory, $"{TemporaryPrefix}{Guid.NewGuid():N}{TemporarySuffix}");
         var temporaryBackupPath = tempPath + ".bak";
         var backupPath = fullPath + ".bak";
         var ownsTempFile = false;
@@ -238,6 +252,26 @@ public sealed class ProjectSerializer
         var model = await JsonSerializer.DeserializeAsync<ProjectModel>(stream, _options, cancellationToken)
             ?? throw new ProjectFormatException("保存用JSONの検証に失敗しました。");
         ValidateAndNormalize(model);
+    }
+
+    private static void RejectAmbiguousKeys(JsonElement element)
+    {
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var property in element.EnumerateObject())
+            {
+                if (!names.Add(property.Name))
+                {
+                    throw new ProjectFormatException("大小文字の違いを含め、同じ名前のJSON項目が重複しています。");
+                }
+                RejectAmbiguousKeys(property.Value);
+            }
+        }
+        else if (element.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in element.EnumerateArray()) { RejectAmbiguousKeys(item); }
+        }
     }
 
     private ProjectModel DeserializeDocument(JsonElement root)

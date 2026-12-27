@@ -200,8 +200,38 @@ public sealed class ProjectSerializerTests
             Assert.NotNull(manager.LastSaveResult?.BackupWarning);
         }
         Assert.Equal("one", (await serializer.LoadAsync(path + ".bak")).Project.Name);
-        Assert.Equal("two", (await serializer.LoadAsync(manager.LastSaveResult!.RecoveryBackupPath!)).Project.Name);
+        var rescue = manager.LastSaveResult!.RecoveryBackupPath!;
+        var original = await File.ReadAllBytesAsync(rescue);
+        using var recovery = new ProjectManager(serializer);
+        Assert.True(await recovery.OpenAsync(rescue));
+        Assert.True(recovery.RequiresSaveAs);
+        Assert.True(recovery.IsDirty);
+        Assert.Equal("two", recovery.Current.Project.Name);
+        recovery.Current.Project.Name = "recovered";
+        await Assert.ThrowsAsync<InvalidOperationException>(() => recovery.SaveAsync());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => recovery.SaveAsAsync(rescue));
+        var destination = directory.GetPath("restored.pondex");
+        await recovery.SaveAsAsync(destination);
+        Assert.Equal("recovered", (await serializer.LoadAsync(destination)).Project.Name);
+        Assert.Equal(original, await File.ReadAllBytesAsync(rescue));
         Assert.Empty(Directory.GetFiles(directory.Path, "*.tmp"));
+    }
+
+    [Theory]
+    [InlineData("""{"formatVersion":1,"sounds":[],"sounds":[]}""")]
+    [InlineData("""{"formatVersion":1,"sounds":[],"SOUNDS":[]}""")]
+    [InlineData("""{"formatVersion":1,"extra":[{"x":1,"X":2}]}""")]
+    [InlineData("""{"formatVersion":1,"project":{"name":"a","\u006eame":"b"}}""")]
+    public async Task Load_RejectsAmbiguousKeysAndPreservesCurrentProject(string json)
+    {
+        using var directory = new TestDirectory();
+        var path = directory.GetPath("ambiguous.pondex");
+        await File.WriteAllTextAsync(path, json);
+        using var manager = new ProjectManager(new ProjectSerializer());
+        var original = manager.Current;
+        await Assert.ThrowsAsync<ProjectFormatException>(() => manager.OpenAsync(path));
+        Assert.Same(original, manager.Current);
+        Assert.Equal(json, await File.ReadAllTextAsync(path));
     }
 
     [Fact]

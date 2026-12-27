@@ -35,6 +35,7 @@ internal sealed class CompletionSampleProvider : ISampleProvider
         }
         if (read > 0)
         {
+            FiniteSamples.Sanitize(buffer.AsSpan(offset, read));
             Interlocked.Add(ref _samplesRead, read);
         }
 

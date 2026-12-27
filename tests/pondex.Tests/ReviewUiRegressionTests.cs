@@ -834,6 +834,71 @@ public sealed class ReviewUiRegressionTests(ITestOutputHelper output)
         form.CloseWithoutSavePromptForSmokeTest();
     });
 
+    [Fact]
+    public void CardViewport_RestoresExpandedRowsBeyondNativeCoordinatesAndKeepsPendingInput() => WinFormsTest.RunAsync(async () =>
+    {
+        using var directory = new TestDirectory();
+        using var manager = new ProjectManager(new ProjectSerializer());
+        manager.Current.Settings.SoundListColumns = 1;
+        using var engine = new AudioEngine(new Logger(), (_, _) => new Output());
+        var triggers = new TriggerEngine();
+        using var form = CreateForm(manager, engine, triggers, () => Initial, directory.Path);
+        form.Show();
+        await (Task)Field("_outputConfigurationTask").GetValue(form)!;
+        manager.Current.Sounds.AddRange(Enumerable.Range(0, 500).Select(i => new SoundDefinition { Name = $"Sound {i}" }));
+        var list = Descendants(form).OfType<ThemedFlowLayoutPanel>().Single();
+        var clock = (System.Windows.Forms.Timer)Field("_clockTimer").GetValue(form)!;
+        var ticksDuringLoad = 0;
+        clock.Tick += (_, _) =>
+        {
+            if (list.Controls.Count is > 0 and < 500) { ticksDuringLoad++; }
+        };
+        await (Task)Method("RebuildSoundCardsAsync").Invoke(form, null)!;
+        Assert.True(ticksDuringLoad > 0);
+        Assert.False(triggers.IsSuspended);
+        form.Size = form.MinimumSize;
+        await Task.Yield();
+        await (Task)Field("_soundCardResizeTask").GetValue(form)!;
+        var cards = list.Controls.OfType<SoundCard>().ToArray();
+        // Exercise rows outside the small set kept ready at each end.
+        var first = cards[20];
+        var last = cards[^21];
+        static Button Details(SoundCard card) => Descendants(card).OfType<Button>()
+            .Single(button => button.Text.StartsWith("詳細", StringComparison.Ordinal));
+        async Task Visit(SoundCard card)
+        {
+            list.ScrollControlIntoView(card);
+            // Wait behind the list's own BeginInvoke, not the thread context's queue.
+            await list.InvokeAsync(() => { });
+            Assert.True(list.ClientRectangle.IntersectsWith(card.Bounds),
+                $"{card.Sound.Name}: {card.Bounds}, viewport {list.ClientRectangle}, scroll {list.AutoScrollPosition}, flow {card.FlowTop}");
+            Assert.True(Details(card).IsHandleCreated);
+        }
+
+        Assert.True(list.ClientSize.Height >= list.LogicalToDeviceUnits(120));
+        await Visit(first);
+        var collapsed = first.Height;
+        Details(first).PerformClick();
+        Assert.True(first.Height > collapsed);
+        await Visit(last);
+        Assert.True(-list.AutoScrollPosition.Y > short.MaxValue);
+        Assert.True(cards[^22].Bottom <= last.Top);
+        Assert.False(Details(first).IsHandleCreated);
+        Assert.False(Details(cards[250]).IsHandleCreated);
+        Details(last).PerformClick();
+        var group = (TextBox)typeof(SoundCard).GetField("_groupText", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(last)!;
+        group.Text = "pending";
+        await Visit(first);
+        Assert.True(first.Height > collapsed);
+        Details(first).PerformClick();
+        Assert.Equal(collapsed, first.Height);
+        await Visit(last);
+        Assert.Equal("pending", group.Text);
+        Assert.True(group.Visible);
+        Assert.NotEqual("pending", last.Sound.Group);
+        form.CloseWithoutSavePromptForSmokeTest();
+    }, timeout: TimeSpan.FromMinutes(1));
+
     [Theory]
     [InlineData(100)]
     [InlineData(200)]

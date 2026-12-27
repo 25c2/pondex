@@ -144,13 +144,20 @@ public sealed class TriggerEngine
             foreach (var trigger in _triggers.Where(trigger => trigger.Enabled))
             {
                 before.TryGetValue(trigger.Id, out var old);
-                if (trigger.TriggerType == TriggerType.SoundEnded && trigger.Parameters.SourceSoundId is { } endSource
-                    && (old is null || !old.Enabled || old.TriggerType != trigger.TriggerType
-                        || old.Parameters.SourceSoundId != endSource || old.Action != trigger.Action
-                        || old.TargetSoundId != trigger.TargetSoundId
-                        || !string.Equals(old.TargetGroup, trigger.TargetGroup, StringComparison.OrdinalIgnoreCase)))
+                var bindingChanged = old is null || !old.Enabled || old.TriggerType != trigger.TriggerType
+                    || old.Parameters.SourceSoundId != trigger.Parameters.SourceSoundId || old.Action != trigger.Action
+                    || old.TargetSoundId != trigger.TargetSoundId
+                    || !string.Equals(old.TargetGroup, trigger.TargetGroup, StringComparison.OrdinalIgnoreCase);
+                if (bindingChanged && trigger.Parameters.SourceSoundId is { } sourceId)
                 {
-                    _soundEndsBeforeEdit[trigger.Id] = _soundEndedSinceTick.GetValueOrDefault(endSource);
+                    if (trigger.TriggerType == TriggerType.SoundEnded)
+                    {
+                        _soundEndsBeforeEdit[trigger.Id] = _soundEndedSinceTick.GetValueOrDefault(sourceId);
+                    }
+                    else if (trigger.TriggerType == TriggerType.SoundElapsed && _finishedClocks.TryGetValue(sourceId, out var completed))
+                    {
+                        foreach (var clock in completed) { clock.Fired.Add(trigger.Id); }
+                    }
                 }
                 if (old is null || (old.TriggerType == trigger.TriggerType && old.Parameters.Elapsed == trigger.Parameters.Elapsed
                     && old.Parameters.SourceSoundId == trigger.Parameters.SourceSoundId)) { continue; }

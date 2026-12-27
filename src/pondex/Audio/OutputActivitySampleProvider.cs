@@ -7,6 +7,7 @@ internal sealed class OutputActivitySampleProvider : ISampleProvider
     private readonly ISampleProvider _source;
     private readonly Action<int> _samplesRead;
     private readonly Func<bool> _canPublish;
+    internal volatile bool Muted;
     private long _readPosition;
     private int _pendingSamples;
 
@@ -29,10 +30,14 @@ internal sealed class OutputActivitySampleProvider : ISampleProvider
             var read = _canPublish() ? _source.Read(buffer, offset, count) : 0;
             // The mixer may have been reading when the request arrived. Buffers already
             // returned to the driver are outside this gate; this and later reads are not.
-            if (!_canPublish())
+            if (!_canPublish() || Muted)
             {
                 Array.Clear(buffer, offset, count);
                 read = count;
+            }
+            else if (read > 0)
+            {
+                FiniteSamples.Sanitize(buffer.AsSpan(offset, read));
             }
             if (read > 0)
             {

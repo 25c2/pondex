@@ -19,6 +19,8 @@ internal sealed class SoundInstance : IDisposable
     private bool _disposed;
     private readonly FadeTailSampleProvider _fadeTail;
 
+    internal long StopGeneration { get; set; }
+
     public PlaybackEndReason CompletionReason { get; set; } = PlaybackEndReason.Natural;
 
     private SoundInstance(

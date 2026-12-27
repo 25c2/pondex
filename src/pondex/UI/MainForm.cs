@@ -426,7 +426,7 @@ public sealed class MainForm : Form
         if (_minimumHeaderHeight == 0 || root.IsDisposed || root.RowCount != 5) { return; }
         static int RowHeight(Control? control) => control is null ? 0 : control.Height + control.Margin.Vertical;
         var reserved = RowHeight(root.GetControlFromPosition(0, 0)) + RowHeight(root.GetControlFromPosition(0, 4))
-            + (int)root.RowStyles[2].Height + HeaderHeight.Scale(112, root.DeviceDpi)
+            + (int)root.RowStyles[2].Height + HeaderHeight.Scale(216, root.DeviceDpi)
             + (root.GetControlFromPosition(0, 3)?.Margin.Vertical ?? 0) + root.Padding.Vertical;
         var requested = _dragHeaderHeight is { } drag
             ? (int)Math.Round(drag * 96d / root.DeviceDpi) : _requestedHeaderHeight;
@@ -768,6 +768,8 @@ public sealed class MainForm : Form
                         {
                             layoutQueued = false;
                             if (parent.IsDisposed || header.IsDisposed) { return; }
+                            // MinimumSize may have grown during the previous dock pass.
+                            if (parent.Size != ClientSize) { PerformLayout(); }
                             ApplyHeaderHeight(parent);
                             parent.PerformLayout();
                         });
@@ -1354,7 +1356,11 @@ public sealed class MainForm : Form
                 _soundList.ResumeLayout();
             }
 
-            await Task.Yield();
+            if (offset + batchSize < sounds.Length)
+            {
+                await _soundList.WaitForNextBatchAsync();
+                if (IsDisposed || Disposing) { return; }
+            }
         }
 
         await ResizeSoundCards();
@@ -1403,6 +1409,7 @@ public sealed class MainForm : Form
         card.UpdateState(_projectManager.Current.MissingSoundIds.Contains(sound.Id)
             ? PlaybackState.Missing : _manualEmergencyStopping || OutputDriverBusy ? PlaybackState.Stopped : _audioEngine.GetState(sound.Id));
         _soundCards[sound.Id] = card;
+        if (_soundList.Controls.Count >= ThemedFlowLayoutPanel.EagerCardCount) { card.DeferContent(); }
         _soundList.Controls.Add(card);
     }
 
@@ -2051,13 +2058,19 @@ public sealed class MainForm : Form
             StopForEmergency(invalidateConfiguration: false);
             return;
         }
-        var busy = OutputDriverBusy;
-        InvalidatePendingPlayback(readEngineState: !busy);
+        var engine = _audioEngine as AudioEngine;
+        var generation = engine?.BeginStopAll();
+        InvalidatePendingPlayback(readEngineState: false);
         var useFadeOut = useConfiguredFade && _projectManager.Current.Settings.FadeOutOnStopAll;
         void ReportStopped() => SetStatus(useFadeOut ? "全停止・フェード" : "全停止", false,
             useFadeOut ? "Fade Out設定のある音源はフェード後に停止します。" : "すべての音源を即時停止しました。");
 
-        if (busy)
+        if (engine is not null && generation is { } cutoff)
+        {
+            QueueStopAfterDriver(() => engine.FinishStopAll(cutoff, useFadeOut), ReportStopped);
+            return;
+        }
+        if (OutputDriverBusy)
         {
             QueueStopAfterDriver(() => _audioEngine.StopAll(useFadeOut), ReportStopped);
             return;

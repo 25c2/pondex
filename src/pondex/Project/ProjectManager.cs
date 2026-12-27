@@ -116,8 +116,7 @@ public sealed class ProjectManager : IDisposable
                     return false;
                 }
 
-                var backup = path.EndsWith(".pondex.bak", StringComparison.OrdinalIgnoreCase)
-                    || fullPath.EndsWith(".pondex.bak", StringComparison.OrdinalIgnoreCase);
+                var backup = ProjectSerializer.IsRecoveryBackup(path) || ProjectSerializer.IsRecoveryBackup(fullPath);
                 _protectedSourcePath = candidate.IsPonDashiImport || candidate.LoadWarnings.Count > 0 || backup ? fullPath : null;
                 _current = candidate;
                 Interlocked.Increment(ref _shortcutBindingsVersion);

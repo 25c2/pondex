@@ -9,6 +9,88 @@ internal sealed class ThemedFlowLayoutPanel : FlowLayoutPanel
     private readonly System.Windows.Forms.Timer _scrollTimer = new() { Interval = 15 };
     private long _lastScrollTick;
     private bool _applyingScroll;
+    internal const int EagerCardCount = 16;
+    private bool _viewportQueued;
+    private int _layoutScrollY;
+    private bool _betweenBatches;
+
+    internal async Task WaitForNextBatchAsync()
+    {
+        // Posted continuations can starve WM_TIMER. Schedule the next batch
+        // at timer priority so paint, input and the safety clock get a turn.
+        using var timer = new System.Windows.Forms.Timer { Interval = 1 };
+        var tick = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            tick.TrySetResult();
+        };
+        _betweenBatches = true;
+        try
+        {
+            timer.Start();
+            await tick.Task;
+        }
+        finally { _betweenBatches = false; }
+    }
+
+    internal void QueueViewportUpdate()
+    {
+        if (_viewportQueued || !IsHandleCreated || Disposing || IsDisposed) { return; }
+        _viewportQueued = true;
+        BeginInvoke(() =>
+        {
+            if (Disposing || IsDisposed || !Visible) { _viewportQueued = false; return; }
+            // Reposition clipped native rows before they can enter the viewport.
+            // Small wheel steps can reuse the existing layout and scroll animation.
+            if (DisplayRectangle.Height > short.MaxValue && Math.Abs(_layoutScrollY - AutoScrollPosition.Y) >= 8192)
+            {
+                _applyingScroll = true;
+                try { PerformLayout(); }
+                finally { _applyingScroll = false; }
+            }
+            _viewportQueued = false;
+            var viewport = ClientRectangle;
+            viewport.Inflate(0, Math.Max(Height, 300));
+            // Keep a small, fixed number of controls ready at both navigation
+            // boundaries so a jump to either end need not rebuild the entire view.
+            var edge = EagerCardCount / 2;
+            for (var index = 0; index < Controls.Count; index++)
+            {
+                if (Controls[index] is SoundCard card)
+                {
+                    // A partial batch's tail is about to move off screen.
+                    card.UpdateViewport(viewport, index < edge || (!_betweenBatches && index >= Controls.Count - edge));
+                }
+            }
+
+            // Continuous posted work can starve low-priority timers even when
+            // each layout is short. Ask Windows to queue an already-due WM_TIMER.
+            // Leave it on the UI queue for normal dispatch, without pumping here.
+            if (Controls.Count > EagerCardCount)
+            {
+                const uint wmTimer = 0x0113;
+                const uint pmNoRemove = 0;
+                _ = PeekMessage(out _, IntPtr.Zero, wmTimer, wmTimer, pmNoRemove);
+            }
+        });
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeMessage
+    {
+        public IntPtr Window;
+        public uint Id;
+        public UIntPtr WParam;
+        public IntPtr LParam;
+        public uint Time;
+        public Point Position;
+        public uint Private;
+    }
+
+    [DllImport("user32.dll", EntryPoint = "PeekMessageW", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PeekMessage(out NativeMessage message, IntPtr window, uint first, uint last, uint flags);
 
     public ThemedFlowLayoutPanel()
     {
@@ -64,7 +146,7 @@ internal sealed class ThemedFlowLayoutPanel : FlowLayoutPanel
             if (handle != IntPtr.Zero && IsHandleCreated && Handle == handle)
             {
                 SendMessage(handle, setRedraw, (IntPtr)1, IntPtr.Zero);
-                Invalidate(invalidateChildren: true);
+                Invalidate(ClientRectangle, invalidateChildren: true);
             }
         }
     }
@@ -148,11 +230,14 @@ internal sealed class ThemedFlowLayoutPanel : FlowLayoutPanel
         }
 
         base.OnScroll(se);
+        QueueViewportUpdate();
     }
 
     protected override void OnLayout(LayoutEventArgs levent)
     {
         base.OnLayout(levent);
+        _layoutScrollY = AutoScrollPosition.Y;
+        QueueViewportUpdate();
         if (!_applyingScroll)
         {
             CancelScrolling();
@@ -162,7 +247,14 @@ internal sealed class ThemedFlowLayoutPanel : FlowLayoutPanel
     protected override Point ScrollToControl(Control activeControl)
     {
         CancelScrolling();
-        return base.ScrollToControl(activeControl);
+        var point = base.ScrollToControl(activeControl);
+        if (activeControl is SoundCard card && DisplayRectangle.Height > short.MaxValue)
+        {
+            var top = card.FlowTop + AutoScrollPosition.Y;
+            point.Y = top < 0 ? -card.FlowTop : top + card.Height > ClientSize.Height
+                ? ClientSize.Height - card.FlowTop - card.Height : AutoScrollPosition.Y;
+        }
+        return point;
     }
 
     protected override void OnVisibleChanged(EventArgs e)
@@ -173,11 +265,13 @@ internal sealed class ThemedFlowLayoutPanel : FlowLayoutPanel
         }
 
         base.OnVisibleChanged(e);
+        if (Visible) { QueueViewportUpdate(); }
     }
 
     protected override void OnHandleDestroyed(EventArgs e)
     {
         CancelScrolling();
+        _viewportQueued = false;
         base.OnHandleDestroyed(e);
     }
 

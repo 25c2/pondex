@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/25c2/pondex/actions/workflows/ci.yml/badge.svg)](https://github.com/25c2/pondex/actions/workflows/ci.yml)
 
+PondashiEX は Windows 向けの汎用オフライン音響送出ソフトウェアです。配信やイベント、学校演劇などで音楽や効果音を再生できます。
+
 [効果音ポンだしくん](https://www.vector.co.jp/soft/winnt/art/se499320.html)を個人的に使いやすく仕様と操作感を参考にして再実装したものです。
 大体のコード（というかREADME以外）はAI-generatedです。
 

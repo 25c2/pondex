@@ -132,6 +132,40 @@ public sealed class TriggerSafetyReviewTests
         Assert.Empty(engine.Tick(Noon.AddSeconds(1), TimeSpan.Zero));
     }
 
+    [Theory]
+    [InlineData("target")]
+    [InlineData("group")]
+    [InlineData("action")]
+    public void EditedElapsed_SkipsOldCompletionOnlyForChangedBinding(string edit)
+    {
+        var engine = new TriggerEngine(new ManualTime());
+        var source = Guid.NewGuid();
+        TriggerDefinition Create() => new()
+        {
+            TriggerType = TriggerType.SoundElapsed,
+            Parameters = new TriggerParameters { SourceSoundId = source, Elapsed = TimeSpan.Zero },
+            TargetSoundId = edit == "group" ? Guid.Empty : Guid.NewGuid(),
+            TargetGroup = edit == "group" ? "A" : string.Empty
+        };
+        var changed = Create();
+        var memoOnly = Create();
+        var untouched = Create();
+        TriggerDefinition[] triggers = [changed, memoOnly, untouched];
+        engine.SetTriggers(triggers);
+        engine.OnSoundStarted(source);
+        engine.OnSoundEnded(source, true);
+        if (edit == "target") { changed.TargetSoundId = Guid.NewGuid(); }
+        if (edit == "group") { changed.TargetGroup = "B"; }
+        if (edit == "action") { changed.Action = TriggerAction.Stop; }
+        memoOnly.Memo = "updated";
+        engine.SetTriggers(triggers, preserveRuntimeState: true);
+        Assert.Equal([memoOnly, untouched], engine.Tick(Noon, TimeSpan.Zero));
+        engine.OnSoundStarted(source);
+        engine.OnSoundEnded(source, true);
+        Assert.Equal(triggers, engine.Tick(Noon, TimeSpan.Zero));
+        Assert.Empty(engine.Tick(Noon, TimeSpan.Zero));
+    }
+
     public static IEnumerable<object[]> DispatchCases() =>
         from operation in DispatchOperations
         from kind in Enum.GetValues<TriggerType>()

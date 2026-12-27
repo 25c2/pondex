@@ -17,7 +17,7 @@ public sealed class AudioEngine : IAudioEngine
     private long _projectPlaybackGeneration;
     private readonly Dictionary<Guid, long> _projectPlaybackOrders = [];
     private readonly Dictionary<Guid, long> _exclusivePlaybackCutoffs = [];
-    private readonly Dictionary<Guid, CancellationTokenSource> _preparationCancellations = [];
+    private readonly Dictionary<Guid, (CancellationTokenSource Source, long Generation)> _preparationCancellations = [];
     private readonly Dictionary<Guid, SemaphoreSlim> _preparationLanes = [];
     private const int PreparationCapacity = 4;
     private readonly SemaphoreSlim _preparationSlots = new(PreparationCapacity, PreparationCapacity);
@@ -31,6 +31,9 @@ public sealed class AudioEngine : IAudioEngine
     private readonly Func<SoundDefinition, string, WaveFormat, Action, SoundInstance>? _prepareSound;
     private int _emergencyStopRequested;
     private long _outputGeneration;
+    // Never acquire _sync, the mixer lock, or a driver handle inside this gate.
+    private readonly object _publicationGate = new();
+    private long _stopGeneration;
     private readonly PlaybackStartDiagnostics _startDiagnostics = new();
     private MixingSampleProvider _mixer;
     private VolumeSampleProvider _masterVolumeProvider;
@@ -111,6 +114,7 @@ public sealed class AudioEngine : IAudioEngine
             lock (_sync)
             {
                 _masterMute = value;
+                if (_activityProvider is not null) { _activityProvider.Muted = value; }
                 ApplyMasterVolume();
             }
         }
@@ -244,6 +248,8 @@ public sealed class AudioEngine : IAudioEngine
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(sound);
+        var stopGeneration = Interlocked.Read(ref _stopGeneration);
+        var outputGeneration = Interlocked.Read(ref _outputGeneration);
         var timingRequest = _startDiagnostics.Begin(sound.Id);
         var reportHere = trace is null;
         trace ??= _logger.DetailedLoggingEnabled || timingRequest.Attempt > 0 ? new OperationTiming() : null;
@@ -257,13 +263,13 @@ public sealed class AudioEngine : IAudioEngine
 
         long requestVersion;
         long projectGeneration;
-        long outputGeneration;
         CancellationTokenSource preparationCancellation;
         SemaphoreSlim lane;
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (Volatile.Read(ref _emergencyStopRequested) != 0)
+            if (stopGeneration != Interlocked.Read(ref _stopGeneration)) { return PlaybackStartResult.Cancelled; }
+            if (!IsOutputGenerationCurrent(outputGeneration))
             {
                 SetOutcome("emergency_stop");
                 return PlaybackStartResult.Cancelled;
@@ -279,9 +285,8 @@ public sealed class AudioEngine : IAudioEngine
             }
             requestVersion = NextOperationVersion(sound.Id);
             projectGeneration = _projectPlaybackGeneration;
-            outputGeneration = Interlocked.Read(ref _outputGeneration);
             preparationCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            _preparationCancellations[sound.Id] = preparationCancellation;
+            _preparationCancellations[sound.Id] = (preparationCancellation, stopGeneration);
             if (!_preparationLanes.TryGetValue(sound.Id, out lane!))
             {
                 lane = new SemaphoreSlim(1, 1);
@@ -301,6 +306,7 @@ public sealed class AudioEngine : IAudioEngine
         var slotAcquired = false;
         var outputStartFailed = false;
         bool RequestIsCurrent() => !_disposed && projectGeneration == _projectPlaybackGeneration
+            && stopGeneration == Interlocked.Read(ref _stopGeneration)
             && _soundOperationVersions.GetValueOrDefault(sound.Id) == requestVersion
             && !preparationCancellation.IsCancellationRequested && IsOutputGenerationCurrent(outputGeneration);
 
@@ -377,7 +383,7 @@ public sealed class AudioEngine : IAudioEngine
                                 $"decoder finished after delay: sound={sound.Id} request={requestVersion} elapsed_ms={elapsed.TotalMilliseconds:F3}"));
                         }
                     }
-                }, token, TaskCreationOptions.LongRunning, TaskScheduler.Default).ConfigureAwait(false);
+                }, token, TaskCreationOptions.LongRunning, TaskScheduler.Default).ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
             completionInstance = prepared;
             prepared.SetReadFailureHandler(exception => QueueSoundReadFailure(sound.Id, completionInstance, exception));
             var ready = trace is not null ? Stopwatch.GetTimestamp() : 0;
@@ -421,8 +427,23 @@ public sealed class AudioEngine : IAudioEngine
                 {
                     StopCore(sound.Id, PlaybackEndReason.Replaced);
                     if (!RequestIsCurrent()) { return DiscardPrepared(); }
-                    _instances.Add(sound.Id, prepared);
+                    // Mixer registration can wait for an in-flight Read. Stage a silent
+                    // input and serialize only its publication with stop acceptance.
+                    prepared.Pause();
                     _mixer.AddMixerInput(prepared.Output);
+                    bool publish;
+                    lock (_publicationGate)
+                    {
+                        publish = RequestIsCurrent();
+                        if (publish) { prepared.Resume(); }
+                    }
+                    if (!publish)
+                    {
+                        _mixer.RemoveMixerInput(prepared.Output);
+                        return DiscardPrepared();
+                    }
+                    prepared.StopGeneration = stopGeneration;
+                    _instances.Add(sound.Id, prepared);
                 }
                 prepared = null;
 
@@ -486,6 +507,7 @@ public sealed class AudioEngine : IAudioEngine
                 // Output recovery can invalidate request versions after Play throws.
                 // Still report an actual start failure from the committed request.
                 if (_disposed || projectGeneration != _projectPlaybackGeneration || !IsOutputGenerationCurrent(outputGeneration)
+                    || stopGeneration != Interlocked.Read(ref _stopGeneration)
                     || (!outputStartFailed && _soundOperationVersions.GetValueOrDefault(sound.Id) != requestVersion))
                 {
                     Interlocked.Increment(ref _preparationDiscarded);
@@ -507,7 +529,7 @@ public sealed class AudioEngine : IAudioEngine
                 if (laneAcquired) { lane.Release(); }
                 lock (_sync)
                 {
-                    if (_preparationCancellations.GetValueOrDefault(sound.Id) == preparationCancellation)
+                    if (_preparationCancellations.GetValueOrDefault(sound.Id).Source == preparationCancellation)
                     {
                         _preparationCancellations.Remove(sound.Id);
                     }
@@ -615,18 +637,26 @@ public sealed class AudioEngine : IAudioEngine
         }
     }
 
-    public void StopAll(bool useFadeOut = false)
+    public void StopAll(bool useFadeOut = false) => FinishStopAll(BeginStopAll(), useFadeOut);
+
+    internal long BeginStopAll()
+    {
+        lock (_publicationGate) { return Interlocked.Increment(ref _stopGeneration); }
+    }
+
+    internal void FinishStopAll(long generation, bool useFadeOut)
     {
         lock (_sync)
         {
             if (_logger.DetailedLoggingEnabled) { _logger.Debug($"stop_all requested: fade={useFadeOut} active={_instances.Count}"); }
-            foreach (var soundId in _soundOperationVersions.Keys.ToArray())
+            foreach (var (soundId, preparation) in _preparationCancellations.ToArray())
             {
-                NextOperationVersion(soundId);
+                if (preparation.Generation < generation) { NextOperationVersion(soundId); }
             }
 
             foreach (var soundId in _instances.Keys.ToArray())
             {
+                if (!_instances.TryGetValue(soundId, out var current) || current.StopGeneration >= generation) { continue; }
                 if (useFadeOut)
                 {
                     StopWithFadeCore(soundId, PlaybackEndReason.StopAll);
@@ -787,7 +817,7 @@ public sealed class AudioEngine : IAudioEngine
             }
 
             _disposed = true;
-            foreach (var cancellation in _preparationCancellations.Values) { cancellation.Cancel(); }
+            foreach (var cancellation in _preparationCancellations.Values) { cancellation.Source.Cancel(); }
             foreach (var soundId in _instances.Keys.ToArray())
             {
                 StopCore(soundId, PlaybackEndReason.StopAll);
@@ -1021,7 +1051,8 @@ public sealed class AudioEngine : IAudioEngine
         var activityProvider = new OutputActivitySampleProvider(
             _masterVolumeProvider,
             count => Interlocked.Add(ref _outputSamplesRead, count),
-            () => IsOutputGenerationCurrent(generation));
+            () => IsOutputGenerationCurrent(generation))
+        { Muted = _masterMute };
         var output = _outputFactory(deviceNumber, activityProvider);
         _activityProvider = activityProvider;
         _outputPositionBase = 0;
@@ -1106,7 +1137,7 @@ public sealed class AudioEngine : IAudioEngine
 
     private long NextOperationVersion(Guid soundId)
     {
-        if (_preparationCancellations.TryGetValue(soundId, out var cancellation)) { cancellation.Cancel(); }
+        if (_preparationCancellations.TryGetValue(soundId, out var cancellation)) { cancellation.Source.Cancel(); }
         var next = ++_nextSoundOperation;
         _soundOperationVersions[soundId] = next;
         return next;

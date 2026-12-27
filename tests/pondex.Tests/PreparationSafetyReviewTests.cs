@@ -282,6 +282,73 @@ public sealed class PreparationSafetyReviewTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NormalStop_AcceptsDuringDriverCallAndProtectsLaterRequests(bool blockPlay)
+    {
+        using var directory = new TestDirectory();
+        var path = CreateWave(directory);
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Block()
+        {
+            entered.TrySetResult();
+            if (!release.Wait(TimeSpan.FromSeconds(10))) { throw new TimeoutException(); }
+        }
+
+        ReadingOutput? output = null;
+        using var engine = new AudioEngine(new Logger(), (_, provider) =>
+        {
+            output = new ReadingOutput(provider, blockPlay ? Block : null);
+            if (!blockPlay) { Block(); }
+            return output;
+        });
+        var started = 0;
+        engine.PlaybackStarted += (_, _) => started++;
+        var sound = new SoundDefinition();
+        var pending = Task.Run(() => engine.StartPlaybackAsync(sound, path));
+        long cutoff;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            cutoff = await Task.Run(engine.BeginStopAll).WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        finally { release.Set(); }
+
+        Assert.Equal(PlaybackStartResult.Cancelled, await pending);
+        Assert.Equal(0, started);
+        Assert.All(await Task.Run(output!.Read), sample => Assert.Equal(0f, sample));
+        await engine.PlayAsync(sound, path);
+        engine.FinishStopAll(cutoff, useFadeOut: true);
+        Assert.Equal(1, started);
+        Assert.Equal(sound.Id, Assert.Single(engine.GetActiveSoundIds()));
+        Assert.Contains(output.Read(), sample => sample > 0);
+    }
+
+    [Fact]
+    public async Task FloatingPcm_SeparatesInvalidSamplesFromHealthyVoiceAndMutesExplicitly()
+    {
+        using var directory = new TestDirectory();
+        var path = directory.GetPath("invalid.wav");
+        using (var writer = new WaveFileWriter(path, WaveFormat.CreateIeeeFloatWaveFormat(44100, 2)))
+        {
+            float[] bad = [float.NaN, float.PositiveInfinity, float.NegativeInfinity];
+            for (var i = 0; i < 1024; i++) { writer.WriteSample(bad[i % bad.Length]); }
+        }
+        ReadingOutput? output = null;
+        using var engine = new AudioEngine(new Logger(), (_, provider) => output = new ReadingOutput(provider, null));
+        await engine.PlayAsync(new SoundDefinition(), path);
+        await engine.PlayAsync(new SoundDefinition(), CreateWave(directory));
+        Assert.All(output!.Read(), sample => Assert.Equal(0.05f, sample, 5));
+        engine.MasterMute = true;
+        Assert.All(output.Read(), sample => Assert.Equal(0f, sample));
+        float[] values = [float.NaN, 2.25f, -3f, float.PositiveInfinity, float.NegativeInfinity];
+        FiniteSamples.Sanitize(values.AsSpan(1));
+        Assert.True(float.IsNaN(values[0]));
+        Assert.Equal([2.25f, -3f, 0f, 0f], values[1..]);
+    }
+
     private sealed class ReadingOutput(ISampleProvider provider, Action? beforePlay) : IAudioOutput
     {
         public event EventHandler<StoppedEventArgs>? PlaybackStopped { add { } remove { } }

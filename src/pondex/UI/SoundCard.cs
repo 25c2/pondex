@@ -10,6 +10,7 @@ public sealed class SoundCard : UserControl
     private const int DefaultCollapsedHeight = 144;
     private static readonly SemaphoreSlim LoopProbeSlots = new(2);
     private const int VolumeRowHeight = 40;
+    private readonly CardContent _content;
     private readonly Label _stateLabel;
     private readonly Label _nameLabel;
     private readonly Label _summaryLabel;
@@ -70,7 +71,7 @@ public sealed class SoundCard : UserControl
         MinimumSize = new Size(320, _collapsedHeight);
         Height = _collapsedHeight;
 
-        var root = new TableLayoutPanel
+        var root = _content = new CardContent
         {
             Dock = DockStyle.Fill,
             ColumnCount = 4,
@@ -288,6 +289,73 @@ public sealed class SoundCard : UserControl
         _pauseButton.SizeChanged += (_, _) => FitPauseButtonText();
         _pauseButton.FontChanged += (_, _) => FitPauseButtonText();
         UpdateState(PlaybackState.Stopped);
+    }
+
+    // Keep the outer card in the flow and keep the same editors, event handlers,
+    // keyboard order and expansion state even when their HWNDs are not needed.
+    private sealed class CardContent : TableLayoutPanel
+    {
+        internal void ReleaseWindows()
+        {
+            Visible = false;
+            DestroyHandle();
+        }
+    }
+
+    internal int FlowTop { get; private set; }
+
+    protected override void SetBoundsCore(int x, int y, int width, int height, BoundsSpecified specified)
+    {
+        // Native child positions saturate at +/-32767. Remember the flow engine's
+        // logical row before Win32 clips it, including rows with expanded cards.
+        if (specified == BoundsSpecified.None && Parent is ThemedFlowLayoutPanel list)
+        {
+            FlowTop = y - list.AutoScrollPosition.Y;
+        }
+        base.SetBoundsCore(x, y, width, height, specified);
+    }
+
+    internal void DeferContent() => _content.Visible = false;
+
+    internal void UpdateViewport(Rectangle viewport, bool keepReady)
+    {
+        if (IsDisposed || Disposing || !IsHandleCreated) { return; }
+        if (keepReady || Bounds.IntersectsWith(viewport) || ContainsFocus)
+        {
+            ShowContent();
+        }
+        else if (_content.IsHandleCreated && _playbackDialog is null && !HasPendingInput())
+        {
+            _content.ReleaseWindows();
+        }
+    }
+
+    private bool HasPendingInput() =>
+        _volumeValue is CompactNumericUpDown { HasUncommittedText: true }
+        || (_detailsCreated && (_keyText.Text != _committedKey || _groupText.Text != _committedGroup
+            || _nameText.Text != Sound.Name || _loopStart.HasUncommittedText
+            || _panValue is CompactNumericUpDown { HasUncommittedText: true }
+            || _pitchValue is CompactNumericUpDown { HasUncommittedText: true }
+            || _fadeInValue is CompactNumericUpDown { HasUncommittedText: true }
+            || _fadeOutValue is CompactNumericUpDown { HasUncommittedText: true }));
+
+    private void ShowContent()
+    {
+        if (_content.Visible) { return; }
+        _content.Visible = true;
+        if (_detailsPanel.Visible) { UpdatePreferredHeight(); }
+    }
+
+    protected override void OnLocationChanged(EventArgs e)
+    {
+        base.OnLocationChanged(e);
+        if (Parent is ThemedFlowLayoutPanel list) { list.QueueViewportUpdate(); }
+    }
+
+    protected override void OnEnter(EventArgs e)
+    {
+        ShowContent();
+        base.OnEnter(e);
     }
 
     internal void SetEditingLocked(bool locked)
